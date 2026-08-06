@@ -1570,6 +1570,276 @@ function Sync-KbWebPermissions {
     return [PSCustomObject]@{ Diff = $diff; Errors = $errors }
 }
 
+function Connect-KbCompliance {
+    <#
+        Connects to Security & Compliance PowerShell (Connect-IPPSSession,
+        part of the ExchangeOnlineManagement module) for retention label
+        / retention policy operations — a THIRD distinct module/auth
+        surface in this repo, alongside Microsoft.Graph (Entra) and
+        PnP.PowerShell (SharePoint). Cert-based app-only auth, reusing
+        the same KB_APP_CLIENT_ID / KB_APP_CERT_THUMBPRINT env vars as
+        the PnP connections — see CLAUDE.md rule 8; no credential
+        material here, only identifiers.
+
+        Requires the overlay's tenant.onmicrosoft_domain (the
+        *.onmicrosoft.com form some Microsoft 365 admin APIs still
+        want, distinct from entra_tenant_id).
+
+        THIS MODULE FAMILY IS THE LEAST-VERIFIED SURFACE IN THIS REPO,
+        more so than the PnP permission-granting work in
+        Get-KbClaimsLoginName. Security & Compliance PowerShell's
+        cmdlet set (New-ComplianceTag, New-RetentionCompliancePolicy,
+        New-RetentionComplianceRule) is smaller, less commonly
+        scripted against, and has had more parameter/behavior changes
+        across tenant releases than Graph or PnP. Confirm every
+        cmdlet call in this file's retention-label functions against
+        the Purview compliance portal UI on a real test tenant before
+        trusting 04-apply-archive-retention.ps1 or
+        13-verify-archive-retention.ps1 against anything real — see
+        docs/adr/0002-archive-deletion-mechanism.md's open items.
+    #>
+    param([Parameter(Mandatory)]$Overlay)
+
+    $clientId = Get-KbRequiredEnv -Name 'KB_APP_CLIENT_ID'
+    $thumbprint = Get-KbRequiredEnv -Name 'KB_APP_CERT_THUMBPRINT'
+    if (-not $Overlay.tenant.onmicrosoft_domain) {
+        throw "Overlay is missing tenant.onmicrosoft_domain, required for Connect-IPPSSession's -Organization parameter."
+    }
+    Connect-IPPSSession -AppId $clientId -CertificateThumbprint $thumbprint -Organization $Overlay.tenant.onmicrosoft_domain -ErrorAction Stop
+}
+
+function New-KbRetentionLabel {
+    <#
+        Idempotent create-or-confirm for the archive deletion retention
+        label (a "compliance tag" in the underlying cmdlet API):
+        Delete-only action, duration from ia-config.yaml's
+        lifecycle_libraries.archive.retention.delete_after_days (90),
+        timer based on when the label was APPLIED — not item creation
+        or last-modified date — matching ADR 0002's decision. Looks
+        the tag up by name first (Get-ComplianceTag); only calls
+        New-ComplianceTag if missing.
+
+        -RetentionType's exact accepted value for "clock starts when
+        applied" is the single least-certain parameter in this whole
+        repo — written here as 'TaggedAgeInDays' based on best
+        available knowledge of the Security & Compliance PowerShell
+        API, but this is exactly the kind of detail that varies across
+        module/tenant versions and needs direct confirmation (create
+        one label by hand in the Purview portal with the settings ADR
+        0002 describes, then inspect it with Get-ComplianceTag to see
+        what -RetentionType value it actually reports).
+
+        Returns a PSCustomObject: { Name; Action; Detail } where Action
+        is one of AlreadyExists / WouldCreate / Created /
+        PermissionDenied / Failed.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$RetentionDays,
+        [switch]$DryRun
+    )
+
+    try {
+        $existing = Get-ComplianceTag -Identity $Name -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{ Name = $Name; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = "Lookup failed: $($_.Exception.Message)" }
+        }
+        $existing = $null
+    }
+
+    if ($existing) {
+        return [PSCustomObject]@{ Name = $Name; Action = 'AlreadyExists'; Detail = $null }
+    }
+    if ($DryRun) {
+        return [PSCustomObject]@{ Name = $Name; Action = 'WouldCreate'; Detail = $null }
+    }
+
+    try {
+        New-ComplianceTag -Name $Name -RetentionAction Delete -RetentionDuration $RetentionDays -RetentionType TaggedAgeInDays -ErrorAction Stop | Out-Null
+        return [PSCustomObject]@{ Name = $Name; Action = 'Created'; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{ Name = $Name; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = $_.Exception.Message }
+    }
+}
+
+function New-KbRetentionLabelPolicy {
+    <#
+        Idempotent create-or-confirm (and reconcile) for the policy
+        that PUBLISHES a retention label to specific sites — a label
+        that exists (New-KbRetentionLabel) but isn't published to a
+        location can't be applied there yet. Scoped explicitly to
+        $SiteUrls (our own site list) rather than tenant-wide "All"
+        sites, consistent with this project's "don't create/affect
+        anything not described in the config" discipline elsewhere.
+
+        On a second run against an unchanged site list, this is a
+        no-op (AlreadyCurrent). If new sites have been added since the
+        last run (e.g. a new department/team scope), reconciles by
+        adding just the missing ones (-AddSharePointLocation) rather
+        than recreating the policy — the cmdlet name/parameter for
+        this reconciliation step is UNVERIFIED, flagged same as
+        everywhere else in this function family.
+
+        Publishing does not take effect at a site immediately —
+        propagation runs on a schedule, same characteristic as content
+        type hub syndication (09/10-*.ps1). Test-KbLabelAvailableAtSite
+        is how callers detect "not yet published" vs. a real failure.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$PolicyName,
+        [Parameter(Mandatory)][string]$LabelName,
+        [Parameter(Mandatory)][string[]]$SiteUrls,
+        [switch]$DryRun
+    )
+
+    try {
+        $existing = Get-RetentionCompliancePolicy -Identity $PolicyName -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{ Name = $PolicyName; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = "Lookup failed: $($_.Exception.Message)"; SitesAdded = @() }
+        }
+        $existing = $null
+    }
+
+    if (-not $existing) {
+        if ($DryRun) {
+            return [PSCustomObject]@{ Name = $PolicyName; Action = 'WouldCreate'; Detail = $null; SitesAdded = @() }
+        }
+        try {
+            New-RetentionCompliancePolicy -Name $PolicyName -SharePointLocation $SiteUrls -ErrorAction Stop | Out-Null
+            New-RetentionComplianceRule -Policy $PolicyName -PublishComplianceTag $LabelName -ErrorAction Stop | Out-Null
+            return [PSCustomObject]@{ Name = $PolicyName; Action = 'Created'; Detail = $null; SitesAdded = $SiteUrls }
+        } catch {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{ Name = $PolicyName; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = $_.Exception.Message; SitesAdded = @() }
+        }
+    }
+
+    $currentSites = @($existing.SharePointLocation | ForEach-Object { $_.Name })
+    $missingSites = @($SiteUrls | Where-Object { $currentSites -notcontains $_ })
+    if ($missingSites.Count -eq 0) {
+        return [PSCustomObject]@{ Name = $PolicyName; Action = 'AlreadyCurrent'; Detail = $null; SitesAdded = @() }
+    }
+    if ($DryRun) {
+        return [PSCustomObject]@{ Name = $PolicyName; Action = 'WouldAddSites'; Detail = $null; SitesAdded = $missingSites }
+    }
+    try {
+        Set-RetentionCompliancePolicy -Identity $PolicyName -AddSharePointLocation $missingSites -ErrorAction Stop | Out-Null
+        return [PSCustomObject]@{ Name = $PolicyName; Action = 'SitesAdded'; Detail = $null; SitesAdded = $missingSites }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{ Name = $PolicyName; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = $_.Exception.Message; SitesAdded = @() }
+    }
+}
+
+function Test-KbLabelAvailableAtSite {
+    <# Checks whether a published retention label has propagated to a given site yet, via PnP. Mirrors Test-KbContentTypeAvailable's NotYetSynced pattern -- publishing runs on a schedule, not synchronously. #>
+    param(
+        [Parameter(Mandatory)][string]$LabelName,
+        [Parameter(Mandatory)]$Connection
+    )
+    try {
+        $available = Get-PnPAvailableRetentionLabel -Connection $Connection -ErrorAction Stop
+        return @($available | Where-Object { $_.Name -eq $LabelName }).Count -gt 0
+    } catch {
+        return $false
+    }
+}
+
+function Set-KbLibraryDefaultRetentionLabel {
+    <#
+        Idempotent: sets a published retention label as the DEFAULT
+        label on a library, so every item landing there is auto-labeled
+        on arrival with no user action — this is the "trigger:
+        label_applied_on_arrival" from ia-config.yaml, implemented as
+        a library default rather than a content-matching auto-apply
+        policy (simpler, and exactly matches our actual requirement:
+        "everything in this specific library," not "anything matching
+        some condition").
+
+        Returns Action = 'NotYetPublished' (not a failure) if the
+        label hasn't propagated to this site yet — see
+        Test-KbLabelAvailableAtSite. Set-PnPLabel's exact behavior
+        when the label isn't yet available (whether it throws a
+        catchable, recognizable error vs. something else) is itself
+        part of the unverified surface here.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)][string]$LabelName,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    try {
+        $current = Get-PnPLabel -List $InternalName -Connection $Connection -ErrorAction Stop
+    } catch {
+        $current = $null
+    }
+    if ($current -and $current.TagName -eq $LabelName) {
+        return [PSCustomObject]@{ Library = $InternalName; Action = 'AlreadyExists'; Detail = $null }
+    }
+
+    if (-not (Test-KbLabelAvailableAtSite -LabelName $LabelName -Connection $Connection)) {
+        return [PSCustomObject]@{
+            Library = $InternalName; Action = 'NotYetPublished'
+            Detail = "Label '$LabelName' has not propagated to this site yet — publishing runs on a schedule, retry later."
+        }
+    }
+
+    if ($DryRun) {
+        return [PSCustomObject]@{ Library = $InternalName; Action = 'WouldCreate'; Detail = $null }
+    }
+
+    try {
+        Set-PnPLabel -List $InternalName -Label $LabelName -Connection $Connection -ErrorAction Stop
+        return [PSCustomObject]@{ Library = $InternalName; Action = 'Created'; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{ Library = $InternalName; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = $_.Exception.Message }
+    }
+}
+
+function Get-KbLibraryRetentionLabelStatus {
+    <#
+        Read-only: reports the CURRENT default retention label on a
+        library (or $null if none) plus, if a label is set, the
+        underlying compliance tag's own configured retention action/
+        duration/type — proving not just "a label is present" but
+        "the correct policy is actually what's in effect." Used by
+        13-verify-archive-retention.ps1; deliberately never called by
+        the assign script, to keep the read-and-assert path fully
+        independent of the write path's assumptions.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    try {
+        $current = Get-PnPLabel -List $InternalName -Connection $Connection -ErrorAction Stop
+    } catch {
+        return [PSCustomObject]@{ LabelName = $null; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; Error = $_.Exception.Message }
+    }
+    if (-not $current -or -not $current.TagName) {
+        return [PSCustomObject]@{ LabelName = $null; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; Error = $null }
+    }
+
+    try {
+        $tag = Get-ComplianceTag -Identity $current.TagName -ErrorAction Stop
+        return [PSCustomObject]@{
+            LabelName = $current.TagName; RetentionAction = $tag.RetentionAction
+            RetentionDuration = $tag.RetentionDuration; RetentionType = $tag.RetentionType; Error = $null
+        }
+    } catch {
+        return [PSCustomObject]@{ LabelName = $current.TagName; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; Error = "Label set but its tag definition could not be read: $($_.Exception.Message)" }
+    }
+}
+
 function Register-KbKnowledgeSource {
     <#
         NOT IMPLEMENTED — deliberately. As of writing there isn't a
@@ -1693,6 +1963,12 @@ Export-ModuleMember -Function `
     Set-KbUniqueListPermissions, `
     Sync-KbListPermissions, `
     Sync-KbWebPermissions, `
+    Connect-KbCompliance, `
+    New-KbRetentionLabel, `
+    New-KbRetentionLabelPolicy, `
+    Test-KbLabelAvailableAtSite, `
+    Set-KbLibraryDefaultRetentionLabel, `
+    Get-KbLibraryRetentionLabelStatus, `
     Register-KbKnowledgeSource, `
     Test-KbLiveGroupExists, `
     Test-KbLiveSiteExists

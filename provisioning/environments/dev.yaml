@@ -25,6 +25,13 @@ tenant:
   # already exists or doesn't regardless of anything here. See
   # provisioning/scripts/09-provision-content-types.ps1's docstring.
   content_type_hub_url: https://contoso-dev.sharepoint.com/sites/contenttypehub
+  # The tenant's *.onmicrosoft.com domain -- required as the
+  # -Organization value for Connect-IPPSSession (Security & Compliance
+  # PowerShell), used by 04-apply-archive-retention.ps1 /
+  # 13-verify-archive-retention.ps1. Distinct from entra_tenant_id
+  # (a GUID) -- this is the domain form some Microsoft 365 admin APIs
+  # still expect.
+  onmicrosoft_domain: contoso-dev.onmicrosoft.com
 
 power_platform:
   environment_id: "00000000-0000-0000-0000-000000000000" # placeholder — replace with real environment GUID

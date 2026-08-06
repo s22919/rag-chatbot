@@ -5,6 +5,7 @@ Read [`../CLAUDE.md`](../CLAUDE.md) first — it's the compressed summary of eve
 | Doc | Answers |
 |---|---|
 | [`adr/0001-teams-knowledge-assistant-platform.md`](adr/0001-teams-knowledge-assistant-platform.md) | Why Copilot Studio, not a declarative agent or a SharePoint-native agent — and what would flip that |
+| [`adr/0002-archive-deletion-mechanism.md`](adr/0002-archive-deletion-mechanism.md) | Why a Purview retention label, not a retention policy or a Power Automate flow, implements the 90-day archive deletion |
 | [`information-architecture/sharepoint-ia-design.md`](information-architecture/sharepoint-ia-design.md) | Site/library topology, why folders are wrong for the lifecycle dimension, object counts |
 | [`information-architecture/naming-conventions.md`](information-architecture/naming-conventions.md) | Site, library, and Entra group naming grammar |
 | [`information-architecture/ia-config.yaml`](information-architecture/ia-config.yaml) | Machine-readable source of truth all provisioning generates from |
