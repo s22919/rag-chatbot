@@ -6,10 +6,19 @@
     existing group by name before creating, so this is safe to re-run
     after a scopes-list change.
 
+    Requires -Environment so newly-created object IDs get recorded
+    into the right overlay's entra_group_object_ids cache — see
+    provisioning/environments/README.md. Run 06-validate-environment.ps1
+    afterward to confirm everything expected actually got resolved.
+
     Depends on New-KbEntraGroup (provisioning/modules/
     KbProvisioning.psm1), which is currently a stub — see that
     module's docstring before running this for real.
 #>
+
+param(
+    [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -23,23 +32,23 @@ if ($failures.Count -gt 0) {
     throw "Refusing to provision: ia-config.yaml failed governance validation. Run 01-validate-config.ps1 for details."
 }
 
-function Get-KbScopePath {
-    param($Scope)
-    switch ($Scope.type) {
-        'org'        { return 'org' }
-        'department' { return "dept-$($Scope.code)" }
-        'team'       { return "team-$($Scope.dept_code)-$($Scope.code)" }
+$overlay = Get-KbEnvironmentOverlay -Environment $Environment
+$changed = $false
+
+foreach ($g in (Get-KbExpectedGroupNames -Config $config)) {
+    if ($overlay.entra_group_object_ids[$g.Name]) {
+        Write-Host "Already resolved in '$Environment': $($g.Name) -> $($overlay.entra_group_object_ids[$g.Name])"
+        continue
     }
+    Write-Host "Would create Entra group: $($g.Name) (scope: $($g.Scope), role: $($g.Role))"
+    # $newId = (New-KbEntraGroup -DisplayName $g.Name -MailNickname $g.Name).Id
+    # $overlay.entra_group_object_ids[$g.Name] = $newId
+    # $changed = $true
 }
 
-foreach ($scope in $config.scopes) {
-    $scopePath = Get-KbScopePath -Scope $scope
-    foreach ($role in $config.permission_roles.PSObject.Properties.Name) {
-        $roleKey = $role -replace '_', '-'
-        $groupName = "grp-kb-$scopePath-$roleKey"
-        Write-Host "Would create Entra group: $groupName (scope: $($scope.display_name), role: $role)"
-        # New-KbEntraGroup -DisplayName $groupName -MailNickname $groupName
-    }
+if ($changed) {
+    Save-KbEnvironmentOverlay -Environment $Environment -Overlay $overlay
+    Write-Host "Recorded newly-created group object IDs into provisioning/environments/$Environment.yaml"
+} else {
+    Write-Host "Dry-run complete (no groups actually created — New-KbEntraGroup is still a stub). Uncomment the block above once it's implemented against your verified Microsoft.Graph module version, then re-run to populate provisioning/environments/$Environment.yaml."
 }
-
-Write-Host "Dry-run complete. Uncomment the New-KbEntraGroup call once that function is implemented against your verified Microsoft.Graph module version."

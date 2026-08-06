@@ -8,10 +8,17 @@
     fr-8b-pending-content-design-note.md, it uses a metadata-lookup
     Action instead of being a knowledge source at all).
 
+    Requires -Environment to resolve absolute library URLs — see
+    provisioning/environments/README.md.
+
     Depends on Register-KbKnowledgeSource (provisioning/modules/
     KbProvisioning.psm1), currently a stub pending confirmation of the
     current Copilot Studio provisioning API surface.
 #>
+
+param(
+    [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -25,17 +32,10 @@ if ($failures.Count -gt 0) {
     throw "Refusing to provision: ia-config.yaml failed governance validation. Run 01-validate-config.ps1 for details."
 }
 
-function Get-KbSiteUrl {
-    param($Scope, $NamingTemplates)
-    switch ($Scope.type) {
-        'org'        { return $NamingTemplates.site_url_template.org }
-        'department' { return $NamingTemplates.site_url_template.department -replace '\{code\}', $Scope.code }
-        'team'       { return ($NamingTemplates.site_url_template.team -replace '\{dept_code\}', $Scope.dept_code) -replace '\{code\}', $Scope.code }
-    }
-}
+$overlay = Get-KbEnvironmentOverlay -Environment $Environment
 
-foreach ($scope in $config.scopes) {
-    $siteUrl = Get-KbSiteUrl -Scope $scope -NamingTemplates $config.naming
+foreach ($s in (Get-KbExpectedSitePaths -Config $config)) {
+    $siteUrl = Get-KbAbsoluteSiteUrl -SitePath $s.Path -Overlay $overlay
     foreach ($lib in $config.lifecycle_libraries) {
         $libraryUrl = "$siteUrl/$($lib.key)"
         if ($lib.agent_reachable) {

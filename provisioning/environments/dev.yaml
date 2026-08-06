@@ -1,0 +1,41 @@
+# Environment-specific coordinates for "dev". Combined with the
+# environment-agnostic docs/information-architecture/ia-config.yaml by
+# provisioning/modules/KbProvisioning.psm1 (Get-KbEnvironmentOverlay,
+# Get-KbAbsoluteSiteUrl) to produce a fully-resolved, environment-bound
+# config. See provisioning/environments/README.md for the full model.
+#
+# Nothing in this file is a secret — tenant IDs, environment IDs, and
+# group/site object IDs are identifiers, not credentials. They're
+# fine to commit. Actual credential material never appears here; it
+# lives in Key Vault, referenced only by the URI below.
+
+environment: dev
+
+tenant:
+  # Absolute hostname for this environment's SharePoint tenant.
+  # Combined with ia-config.yaml's relative site_url_template values,
+  # e.g. https://<hostname>/sites/kb-org.
+  hostname: contoso-dev.sharepoint.com
+  admin_url: https://contoso-dev-admin.sharepoint.com
+  entra_tenant_id: "00000000-0000-0000-0000-000000000000" # placeholder — replace with real tenant GUID
+
+power_platform:
+  environment_id: "00000000-0000-0000-0000-000000000000" # placeholder — replace with real environment GUID
+  environment_url: https://org00000000.crm4.dynamics.com # placeholder
+
+key_vault:
+  uri: https://kb-secrets-dev.vault.azure.net/
+
+# Sparse, generated. Key = deterministic group name from
+# ia-config.yaml + naming-conventions.md (provisioning/scripts/
+# 02-provision-entra-groups.ps1 derives the full expected key set —
+# don't hand-type these from memory). Value = the Entra object ID
+# recorded once the group is created/confirmed in THIS environment's
+# tenant. Missing key = not yet provisioned here; caught loudly by
+# provisioning/scripts/06-validate-environment.ps1.
+entra_group_object_ids: {}
+
+# Sparse, generated. Key = tenant-relative site path (matches
+# ia-config.yaml's site_url_template output). Value = SharePoint site
+# ID recorded once the site is created/confirmed in this environment.
+resolved_sites: {}

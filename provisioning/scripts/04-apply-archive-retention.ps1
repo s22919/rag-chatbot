@@ -5,6 +5,9 @@
     specifics" section and ia-config.yaml's
     lifecycle_libraries.archive.retention block.
 
+    Requires -Environment to resolve absolute site URLs — see
+    provisioning/environments/README.md.
+
     NOT IMPLEMENTED beyond the dry-run listing below — Purview
     retention label creation/assignment is typically a one-time tenant
     ("delete after 90 days, auto-apply on item creation in this
@@ -13,6 +16,10 @@
     Purview compliance PowerShell module, depending on how the label
     itself was authored) before wiring this in for real.
 #>
+
+param(
+    [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -26,17 +33,10 @@ if (-not $archive -or $archive.agent_reachable -ne $false) {
     throw "Refusing to proceed: archive library config failed the agent_reachable=false invariant. Run 01-validate-config.ps1."
 }
 
-function Get-KbSiteUrl {
-    param($Scope, $NamingTemplates)
-    switch ($Scope.type) {
-        'org'        { return $NamingTemplates.site_url_template.org }
-        'department' { return $NamingTemplates.site_url_template.department -replace '\{code\}', $Scope.code }
-        'team'       { return ($NamingTemplates.site_url_template.team -replace '\{dept_code\}', $Scope.dept_code) -replace '\{code\}', $Scope.code }
-    }
-}
+$overlay = Get-KbEnvironmentOverlay -Environment $Environment
 
-foreach ($scope in $config.scopes) {
-    $siteUrl = Get-KbSiteUrl -Scope $scope -NamingTemplates $config.naming
+foreach ($s in (Get-KbExpectedSitePaths -Config $config)) {
+    $siteUrl = Get-KbAbsoluteSiteUrl -SitePath $s.Path -Overlay $overlay
     Write-Host "Would bind retention label (delete_after_days=$($archive.retention.delete_after_days), trigger=$($archive.retention.trigger)) to: $siteUrl/$($archive.key)"
     # TODO: bind the tenant's pre-created retention label to this library.
 }

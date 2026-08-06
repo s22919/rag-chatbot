@@ -7,7 +7,7 @@ Start with [`CLAUDE.md`](CLAUDE.md) — it's the compressed summary of every har
 | Path | Contents |
 |---|---|
 | [`docs/`](docs/README.md) | ADR, SharePoint IA design, requirements traceability, cost model |
-| [`provisioning/`](provisioning/README.md) | PowerShell scripts that provision Entra groups, SharePoint sites/libraries, and retention policy from `docs/information-architecture/ia-config.yaml` |
+| [`provisioning/`](provisioning/README.md) | PowerShell scripts that provision Entra groups, SharePoint sites/libraries, and retention policy from `docs/information-architecture/ia-config.yaml` plus per-environment overlays (`provisioning/environments/`) |
 | [`power-platform/`](power-platform/README.md) | Unpacked Power Platform solution source (ALM via `pac` CLI, per ADR 0001) |
 | [`copilot-studio/`](copilot-studio/README.md) | Agent-level config: knowledge source registration spec, topic inventory |
 | [`adaptive-cards/`](adaptive-cards/README.md) | Adaptive Card JSON for bot-authored UI |

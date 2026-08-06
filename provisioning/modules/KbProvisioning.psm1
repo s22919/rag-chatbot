@@ -163,6 +163,186 @@ function Test-KbGovernanceRules {
     return $failures
 }
 
+function Get-KbScopePath {
+    <# Scope addressing segment used in group names, e.g. 'dept-fin', 'team-fin-ap'. #>
+    param([Parameter(Mandatory)]$Scope)
+    switch ($Scope.type) {
+        'org'        { return 'org' }
+        'department' { return "dept-$($Scope.code)" }
+        'team'       { return "team-$($Scope.dept_code)-$($Scope.code)" }
+        default      { throw "Unknown scope type '$($Scope.type)' for scope '$($Scope.code)'." }
+    }
+}
+
+function Get-KbSitePath {
+    <# Tenant-relative site path, e.g. '/sites/kb-dept-fin'. Environment-agnostic — no hostname. #>
+    param(
+        [Parameter(Mandatory)]$Scope,
+        [Parameter(Mandatory)]$NamingTemplates
+    )
+    switch ($Scope.type) {
+        'org'        { return $NamingTemplates.site_url_template.org }
+        'department' { return $NamingTemplates.site_url_template.department -replace '\{code\}', $Scope.code }
+        'team'       { return ($NamingTemplates.site_url_template.team -replace '\{dept_code\}', $Scope.dept_code) -replace '\{code\}', $Scope.code }
+        default      { throw "Unknown scope type '$($Scope.type)' for scope '$($Scope.code)'." }
+    }
+}
+
+function Get-KbExpectedGroupNames {
+    <#
+        The full set of Entra group names ia-config.yaml implies for
+        every scope — the "what should exist" side of environment
+        validation. Environment-agnostic: names don't vary by
+        environment, only their resolved object IDs do (see
+        entra_group_object_ids in each environments/<env>.yaml).
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $result = @()
+    foreach ($scope in $Config.scopes) {
+        $scopePath = Get-KbScopePath -Scope $scope
+        foreach ($role in $Config.permission_roles.PSObject.Properties.Name) {
+            $roleKey = $role -replace '_', '-'
+            $result += [PSCustomObject]@{
+                Name  = "grp-kb-$scopePath-$roleKey"
+                Scope = $scope.code
+                Role  = $role
+            }
+        }
+    }
+    return $result
+}
+
+function Get-KbExpectedSitePaths {
+    <# The full set of tenant-relative site paths ia-config.yaml implies — one per scope. #>
+    param([Parameter(Mandatory)]$Config)
+
+    $result = @()
+    foreach ($scope in $Config.scopes) {
+        $result += [PSCustomObject]@{
+            Path  = Get-KbSitePath -Scope $scope -NamingTemplates $Config.naming
+            Scope = $scope.code
+        }
+    }
+    return $result
+}
+
+function Get-KbEnvironmentOverlay {
+    <#
+        Loads an environment overlay (provisioning/environments/
+        <Environment>.yaml) — the environment-specific coordinates
+        (tenant hostname, Power Platform environment ID, Key Vault
+        URI) plus the sparse resolved-object-ID cache
+        (entra_group_object_ids / resolved_sites) that
+        ia-config.yaml deliberately does not contain. See
+        provisioning/environments/README.md.
+    #>
+    param(
+        [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment
+    )
+
+    if (-not (Get-Module -ListAvailable -Name powershell-yaml)) {
+        throw "powershell-yaml module not installed. Run: Install-Module powershell-yaml -Scope CurrentUser"
+    }
+    Import-Module powershell-yaml -ErrorAction Stop
+
+    $path = Join-Path $PSScriptRoot '..' 'environments' "$Environment.yaml"
+    if (-not (Test-Path $path)) {
+        throw "No environment overlay found for '$Environment' at $path"
+    }
+
+    $overlay = ConvertFrom-Yaml (Get-Content -Path $path -Raw)
+    if ($overlay.environment -ne $Environment) {
+        throw "Overlay file $path declares environment '$($overlay.environment)', expected '$Environment' — filename/content mismatch."
+    }
+    foreach ($required in @('tenant', 'power_platform', 'key_vault')) {
+        if (-not $overlay.$required) {
+            throw "Overlay $path is missing required section '$required'."
+        }
+    }
+    if (-not $overlay.entra_group_object_ids) { $overlay.entra_group_object_ids = @{} }
+    if (-not $overlay.resolved_sites) { $overlay.resolved_sites = @{} }
+    return $overlay
+}
+
+function Save-KbEnvironmentOverlay {
+    <# Writes a (mutated) overlay object back to its YAML file — used after recording newly-resolved object IDs. #>
+    param(
+        [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment,
+        [Parameter(Mandatory)]$Overlay
+    )
+    Import-Module powershell-yaml -ErrorAction Stop
+    $path = Join-Path $PSScriptRoot '..' 'environments' "$Environment.yaml"
+    ConvertTo-Yaml $Overlay | Set-Content -Path $path -Encoding utf8
+}
+
+function Get-KbAbsoluteSiteUrl {
+    <# Combines an environment-agnostic site path with an environment overlay's tenant hostname. #>
+    param(
+        [Parameter(Mandatory)][string]$SitePath,
+        [Parameter(Mandatory)]$Overlay
+    )
+    return "https://$($Overlay.tenant.hostname)$SitePath"
+}
+
+function Test-KbEnvironmentReferences {
+    <#
+        The local (no-tenant-access) half of environment validation:
+        cross-references what ia-config.yaml says should exist against
+        what the environment overlay's resolved-ID caches claim
+        exists. Does NOT call the live tenant — that's the caller's
+        job (see provisioning/scripts/06-validate-environment.ps1),
+        because a live Graph/PnP call needs an authenticated session
+        this function has no business requiring just to do string/hash
+        comparison.
+
+        Returns @{ Errors = [...]; Warnings = [...] }. Errors mean
+        "this script must fail loudly" (an expected group or site has
+        no resolved ID at all — CLAUDE.md's own ask). Warnings are
+        orphans: entries in the overlay that no longer correspond to
+        anything in ia-config.yaml (e.g. a team was removed from
+        scopes but its group ID is still cached) — worth surfacing,
+        not necessarily a failure on their own.
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)]$Overlay
+    )
+
+    $errors = @()
+    $warnings = @()
+
+    $expectedGroups = Get-KbExpectedGroupNames -Config $Config
+    $expectedGroupNames = @($expectedGroups | ForEach-Object { $_.Name })
+    foreach ($g in $expectedGroups) {
+        $resolved = $Overlay.entra_group_object_ids[$g.Name]
+        if ([string]::IsNullOrWhiteSpace($resolved)) {
+            $errors += "Group '$($g.Name)' (scope: $($g.Scope), role: $($g.Role)) has no resolved object ID in this environment — not yet provisioned, or provisioning failed silently."
+        }
+    }
+    foreach ($cachedName in $Overlay.entra_group_object_ids.Keys) {
+        if ($expectedGroupNames -notcontains $cachedName) {
+            $warnings += "Group '$cachedName' has a cached object ID but is no longer referenced by ia-config.yaml — confirm it was deliberately deprovisioned, then remove this entry."
+        }
+    }
+
+    $expectedSites = Get-KbExpectedSitePaths -Config $Config
+    $expectedSitePaths = @($expectedSites | ForEach-Object { $_.Path })
+    foreach ($s in $expectedSites) {
+        $resolved = $Overlay.resolved_sites[$s.Path]
+        if ([string]::IsNullOrWhiteSpace($resolved)) {
+            $errors += "Site '$($s.Path)' (scope: $($s.Scope)) has no resolved site ID in this environment — not yet provisioned, or provisioning failed silently."
+        }
+    }
+    foreach ($cachedPath in $Overlay.resolved_sites.Keys) {
+        if ($expectedSitePaths -notcontains $cachedPath) {
+            $warnings += "Site '$cachedPath' has a cached site ID but is no longer referenced by ia-config.yaml — confirm it was deliberately deprovisioned, then remove this entry."
+        }
+    }
+
+    return @{ Errors = $errors; Warnings = $warnings }
+}
+
 function New-KbEntraGroup {
     <#
         NOT IMPLEMENTED — tenant-specific. Verify the current
@@ -222,13 +402,43 @@ function Register-KbKnowledgeSource {
     throw "Register-KbKnowledgeSource is a stub pending confirmation of the current Copilot Studio provisioning API. See docstring."
 }
 
+function Test-KbLiveGroupExists {
+    <#
+        NOT IMPLEMENTED — the live-tenant half of environment
+        validation for a single resolved group object ID. Expected to
+        wrap Get-MgGroup -GroupId $ObjectId and return $false on a
+        not-found rather than letting the error propagate uncaught.
+        Verify against your installed Microsoft.Graph.Groups module
+        version before wiring in — left as a stub rather than an
+        unverified implementation, same reasoning as New-KbEntraGroup.
+    #>
+    param([Parameter(Mandatory)][string]$ObjectId)
+    throw "Test-KbLiveGroupExists is a stub. Implement against your verified Microsoft.Graph.Groups module version before use."
+}
+
+function Test-KbLiveSiteExists {
+    <# NOT IMPLEMENTED — the live-tenant half of environment validation for a single resolved site ID. Expected to wrap Get-PnPTenantSite or Graph's /sites/{id}. #>
+    param([Parameter(Mandatory)][string]$SiteId)
+    throw "Test-KbLiveSiteExists is a stub. Implement against PnP.PowerShell or Microsoft.Graph.Sites before use."
+}
+
 Export-ModuleMember -Function `
     Import-KbDotEnv, `
     Get-KbRequiredEnv, `
     Get-KbSecret, `
     Get-KbConfig, `
     Test-KbGovernanceRules, `
+    Get-KbScopePath, `
+    Get-KbSitePath, `
+    Get-KbExpectedGroupNames, `
+    Get-KbExpectedSitePaths, `
+    Get-KbEnvironmentOverlay, `
+    Save-KbEnvironmentOverlay, `
+    Get-KbAbsoluteSiteUrl, `
+    Test-KbEnvironmentReferences, `
     New-KbEntraGroup, `
     New-KbSharePointSite, `
     New-KbSharePointLibrary, `
-    Register-KbKnowledgeSource
+    Register-KbKnowledgeSource, `
+    Test-KbLiveGroupExists, `
+    Test-KbLiveSiteExists

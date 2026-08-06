@@ -1,0 +1,27 @@
+# Environment-specific coordinates for "prod". See dev.yaml for the
+# full field-by-field explanation and provisioning/environments/
+# README.md for the model this file is part of.
+#
+# Whether a real production tenant hostname/environment ID is
+# sensitive enough to warrant restricting who can read this file is an
+# org policy call, separate from "must never be committed" (that rule
+# is only about credential material — see CLAUDE.md rule 8, which
+# these values are not subject to). Decide and document that policy
+# before filling in real prod values below.
+
+environment: prod
+
+tenant:
+  hostname: contoso.sharepoint.com
+  admin_url: https://contoso-admin.sharepoint.com
+  entra_tenant_id: "00000000-0000-0000-0000-000000000000" # placeholder
+
+power_platform:
+  environment_id: "00000000-0000-0000-0000-000000000000" # placeholder
+  environment_url: https://org00000002.crm4.dynamics.com # placeholder
+
+key_vault:
+  uri: https://kb-secrets-prod.vault.azure.net/
+
+entra_group_object_ids: {}
+resolved_sites: {}

@@ -29,6 +29,7 @@ Full design: `docs/information-architecture/sharepoint-ia-design.md`. Naming gra
 8. **No secrets in this repo, ever.** Config resolves through environment variables (non-secret values, and Key Vault URIs/secret *names*) and Azure Key Vault (actual credential material). See `provisioning/config/.env.example` and `provisioning/modules/KbProvisioning.psm1`'s `Get-KbSecret`. If a script needs a client secret, cert, or connection string, it goes through `Get-KbSecret`, never a literal in a file or a plain env var value.
 9. **Hallucination is an accepted residual risk, not a solved problem.** No mitigation eliminates it — grounding, instructions, and citations all reduce frequency, none guarantee zero. Don't describe this to stakeholders as "handled." See `docs/requirements/traceability-matrix.md` (FR-11a).
 10. **Credit-per-interaction rates in the cost model are unverified placeholders.** Confirm current rates in Power Platform Admin Center before using them for a real budget decision. See `docs/cost-model/copilot-studio-agent-cost-model.md`.
+11. **`ia-config.yaml` never contains environment-specific values** (tenant hostname, Power Platform environment ID, object IDs). Those live in `provisioning/environments/{dev,test,prod}.yaml`, which every provisioning script takes as a required `-Environment` parameter. Entra group / SharePoint site object IDs in an overlay are a *generated cache*, not hand-typed — `provisioning/scripts/06-validate-environment.ps1` fails loudly if anything `ia-config.yaml` expects has no resolved ID for that environment. See `provisioning/environments/README.md`.
 
 ## Object counts (5 departments, 15 teams — replace with real org data in `ia-config.yaml`)
 
@@ -38,7 +39,7 @@ Full design: `docs/information-architecture/sharepoint-ia-design.md`. Naming gra
 
 ```
 docs/                    ADR, IA design, requirements traceability, cost model
-provisioning/            PowerShell scripts driving all Entra/SharePoint/Power Platform provisioning from ia-config.yaml
+provisioning/            PowerShell scripts driving all Entra/SharePoint/Power Platform provisioning from ia-config.yaml + per-environment overlays (environments/{dev,test,prod}.yaml)
 power-platform/          Unpacked Power Platform solution source (pac solution unpack output — not hand-authored)
 copilot-studio/          Agent-level config (topics, knowledge source registration spec) as human-authored YAML
 adaptive-cards/          Adaptive Card JSON for bot-authored UI (greeting, prompts)
