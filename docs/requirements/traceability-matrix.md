@@ -1,0 +1,89 @@
+# Requirements traceability matrix — M365/Teams knowledge assistant
+
+- **Status:** Draft
+- **Date:** 2026-08-06
+- **Builds on:** [ADR 0001](../adr/0001-teams-knowledge-assistant-platform.md) (platform = Copilot Studio), [SharePoint IA design](../information-architecture/sharepoint-ia-design.md) (audience/lifecycle topology)
+
+## Direct answer to your three flagged items
+
+Confirming all three — none of them get softened by a workaround that actually satisfies the original wording:
+
+1. **Absolute prohibition on hallucination — confirmed gap, and not a Microsoft-specific one.** No generative-AI-based system, Copilot Studio included, can guarantee zero hallucination. This isn't a missing feature Microsoft could ship later; it's a property of how generative models work. Anything sold to stakeholders as "solved" here is wrong.
+2. **The agent flagging an unapproved source in its own answer — confirmed gap.** There's no deterministic hook in Copilot Studio's generative-answers pipeline that inspects which knowledge source contributed to a synthesized answer and force-injects a disclaimer based on that source's approval status. What exists is probabilistic, not guaranteed.
+3. **Enforcing text-only formats at the point of chat upload — confirmed gap.** Teams' file-attachment picker is generic; Copilot Studio has no setting that filters it. Only post-hoc, after-the-file-already-arrived validation is native.
+
+I found a **fourth gap you didn't ask about** that belongs in the same bucket — flagged in the matrix and gap analysis below (FR-6e: reassigning a file's destination group after upload).
+
+## Traceability matrix
+
+| ID | Requirement | Traces to | Support | Note |
+|---|---|---|---|---|
+| FR-1 | Built on Microsoft Copilot | Copilot Studio (platform decision, ADR 0001) | Foundational | Not a feature-gap row — this is the platform choice itself |
+| FR-2 | PL/EN, per user preference | Copilot Studio multi-language Topics + generative answers' native multilingual response | ✅ Native | Static Topic text needs per-language authoring; generative replies match the language the user typed in. Verify Polish is on the current supported-language list at build time |
+| FR-3 | Available as a Teams app | Copilot Studio → Teams channel publish, org app catalog | ✅ Native | Standard, first-class publishing path |
+| FR-4 | Org-specific app; users identified via Microsoft account | Teams' built-in Entra ID sign-in + Copilot Studio's automatic Teams SSO context | ✅ Native | Identity arrives with the Teams session; no separate login topic needed |
+| FR-5 | User-friendly UI for low-IT-literacy users | Adaptive Cards + guided Topics (Multiple Choice / Attachment question types) | ✅ Native (composed) | Not a single toggle — an outcome of using button-driven, guided dialog instead of free-text-only prompts throughout |
+| FR-6a | KB split into general / department / team | SharePoint site-per-scope topology (IA design) | ✅ Native | Already designed |
+| FR-6b | Each scope has its own administrators | Entra ID security groups (`*-admins`) + SharePoint site owners (IA design) | ✅ Native | Already designed |
+| FR-6c | Admins manage their group's membership | Entra ID delegated group ownership (My Groups self-service) | ✅ Native | Group owners manage membership without needing tenant-wide admin roles |
+| FR-6d | Admin can accept / reject an uploaded file | Power Automate "Start and wait for an approval" with custom response options | ✅ Native | Mature, first-class capability |
+| FR-6e | Admin can **reassign** the file's destination group | — | ❌ Not natively supported | See gap analysis. Different audience scopes are different SharePoint site collections by design (IA doc) — moving a file between them isn't a single native connector action |
+| FR-6f | Admin can send the file back to the uploader for correction | Power Automate approval custom response branch + Teams/email notification | ✅ Native | Same mechanism as FR-6d, different response branch |
+| FR-7 | Notification system alerts admin a decision is needed | Power Automate Approvals (native Teams Approvals app integration) + Outlook/Teams notification actions | ✅ Native | Approval requests surface in Teams automatically |
+| FR-8a | Each scope subdivided into static/dynamic/pending/archive | SharePoint lifecycle libraries (IA design) | ✅ Native | Already designed |
+| FR-8b | Bot's answer clearly flags when it drew on unapproved (pending) content | — | ❌ Not natively supported | See gap analysis |
+| FR-8c | Archive content deleted 3 months after posting | Microsoft Purview retention label, auto-applied on arrival, delete after 90 days | ✅ Native | Already designed |
+| FR-8d | Archive is never used to answer | Structural: archive library is simply never registered as a Copilot Studio knowledge source | ✅ Native | A configuration state, not a special capability — enforced by the operating rule in the IA design |
+| FR-9 | Fixed conversation-start greeting with clickable/typeable keyword options | Copilot Studio Conversation Start topic + Adaptive Card suggested actions / quick replies | ✅ Native | Button values set to match Topic trigger phrases, so typing works identically to clicking |
+| FR-10 | Only text file formats accepted at upload | — | ❌ Not natively supported | See gap analysis |
+| FR-11 | Bot explicitly states upfront whether an answer exists in the KB | Generative answers' configurable "no results found" fallback + citation display when a match is found | 🟡 Partial | The mechanism is native and first-class; the found/not-found *judgment* is the model's probabilistic relevance call, not a deterministic boundary |
+| FR-11a | No hallucinated content presented as a grounded answer ("absolute prohibition on hallucination") | — | ❌ Not natively supported | See gap analysis |
+| FR-12 | If no answer found, bot asks the user to submit one later as a text file | Topic authoring on top of the FR-11 fallback path + the same Attachment question used for FR-10 | ✅ Native | Composition of already-native building blocks, no new capability required |
+
+## Gap analysis — the four "not natively supported" items
+
+### FR-11a — Absolute prohibition on hallucination
+
+**Why it's not supported, by anyone:** Grounding (RAG), system instructions ("only answer from the provided sources"), and citations all measurably *reduce* hallucination frequency. None of them, individually or combined, provide a hard guarantee. The model can still misstate a retrieved fact, blend two retrieved passages incorrectly, or answer fluently and confidently from a passage that's topically related but doesn't actually contain the answer. There is no "hallucination firewall" setting in Copilot Studio, Azure OpenAI, or any comparable platform — this is a property of how these models generate text, not a checkbox someone forgot to build.
+
+**The only configuration that gets you to zero:** deterministic Topics only, no generative answers at all — i.e., not a RAG chatbot. That's not a real mitigation option here; it defeats the stated purpose (FR-11/FR-12 explicitly require answering open-ended questions against a knowledge base).
+
+**Mitigation (reduces, does not eliminate):**
+- RAG grounding restricted to approved libraries wherever possible (already the IA design's default).
+- Strict system instructions requiring the model to answer only from retrieved content and to say so explicitly when it can't.
+- Mandatory citations on every generated answer so a human can verify against the source in one click.
+- Periodic sampling/audit of real transcripts specifically hunting for hallucination, not just user complaints (complaints undercount it — users often can't tell).
+- User-facing framing that treats every answer as "here's what the KB says, verify against the source," not as an authoritative pronouncement.
+
+**Residual risk — state this plainly to stakeholders:** a non-zero, not-quantifiable-in-advance probability of a fabricated or misattributed statement being presented to a user as if it were grounded fact, on any query, including ones answered from fully approved content. This has to be accepted as an ongoing operating risk, not signed off as "solved."
+
+### FR-8b — Flagging that a source is unapproved, inside the bot's own answer
+
+**Why it's not supported:** Copilot Studio's generative-answers pipeline retrieves and blends content, then generates prose. There's no native post-generation hook that says "if any retrieved chunk came from the Pending-Approval library, force this sentence into the output." The built-in citation feature shows *which document* an answer drew on, but doesn't carry a semantic "and that document's approval status is X, react accordingly" rule into the generation step.
+
+**A note worth surfacing on its own:** the requirement as written implies the chatbot is allowed to ground answers on Pending-Approval content at all, with a disclaimer as the safeguard. Worth confirming that's actually intended — grounding on unreviewed content is a real content-quality question independent of whether the disclaimer mechanism is reliable, and it compounds directly with the FR-11a hallucination risk (you'd be layering "might be wrong" with "and might be unreviewed, unreliably flagged as such").
+
+**Mitigation:**
+- **Weak/cheap:** embed a literal, unmissable disclaimer as the first line of every document stored in Pending-Approval (e.g., "⚠ UNAPPROVED — do not treat as authoritative"). Since it's literally part of the retrieved text, the model often surfaces or paraphrases it — but "often" is the honest word, not "always."
+- **Stronger/expensive:** replace the built-in SharePoint knowledge-source connector with a custom retrieval pipeline (Azure AI Search index tagged with lifecycle state per chunk, called from a custom Copilot Studio Action/prompt) where you deterministically inspect which chunks were used and programmatically prepend the disclaimer before the response is sent. This is real engineering — a materially bigger lift than the native "add a SharePoint site as a knowledge source" configuration this whole design otherwise relies on.
+- **Cheapest and most honest:** exclude Pending-Approval from generative grounding entirely (treat it like Archive — never queried by the agent) and only let Pending-Approval content become answerable once it's promoted to Approved-Static/Dynamic. This sidesteps the gap instead of mitigating it, at the cost of the bot being unable to answer from anything still in review.
+
+**Residual risk:** with either mitigation short of full custom retrieval, some fraction of answers drawing on unapproved content will not carry a visible disclaimer, and a user has no way to tell the difference from an approved answer.
+
+### FR-10 — Enforcing text-only formats at the point of upload
+
+**Why it's not supported:** the file-attachment control a user interacts with in Teams is the platform's generic file picker (local file system or OneDrive picker) — it isn't rendered by Copilot Studio and Copilot Studio has no setting that constrains its allowed file types the way an HTML `<input accept=".txt">` would in a web form. Whatever the user picks gets transmitted to the bot; enforcement can only happen after that.
+
+**Mitigation:**
+- In the Attachment question's Topic logic, inspect the received attachment's file extension/MIME type immediately, and if it isn't a text format, reject with a clear message asking the user to re-upload as `.txt` before anything is forwarded to the approval flow or stored in SharePoint.
+- For a stronger check than extension/MIME metadata (which only reflects what the file claims to be, not what it is), add a content-sniffing step in the Power Automate flow before the file lands in SharePoint — reading the first bytes to confirm it's actually plain text rather than a renamed binary.
+
+**Residual risk:** the file still reaches Teams/bot infrastructure before rejection (it isn't prevented, only caught) — acceptable for a format-hygiene control, but worth naming if there's any assumption that non-text content simply can't reach the pipeline. Extension/MIME-only checking can be defeated by a renamed file; the content-sniffing add-on closes most of that gap but adds a flow step to build and maintain, and still isn't a formal guarantee against a well-disguised payload.
+
+### FR-6e — Admin reassigns a file's destination group after upload
+
+**Why it's not supported:** this one is a direct consequence of our own IA design, not a generic Copilot Studio limitation. Audience scopes (general/department/team) are separate SharePoint site collections specifically so permissions resolve cleanly to per-scope Entra groups (see IA design). That's the right call for the permission boundary — but it means "change the destination group" is a **cross-site-collection file move**, and the standard SharePoint "Move file" connector action in Power Automate operates within a site collection, not across them. There's no single native connector action that relocates a file between two SharePoint sites.
+
+**Mitigation:** build the reassignment as an explicit flow step using Microsoft Graph API calls (copy the file's content and metadata into the new destination site/library, then delete the original) inside the same Power Automate flow that already handles the approval response from FR-6d. This is buildable — it's a well-understood pattern — but it's custom flow logic authored specifically for this scenario, not a connector action picked off a shelf.
+
+**Residual risk:** a hand-built cross-site copy+delete step is more failure-prone than a native move (partial failure could leave a file duplicated or, worse, deleted from the source without completing at the destination) — needs explicit error handling and probably a transactional-ish "verify copy succeeded before deleting original" pattern, which adds testing surface that a native action wouldn't require.
