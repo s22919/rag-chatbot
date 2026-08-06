@@ -2022,6 +2022,123 @@ function Move-KbFileToQuarantine {
     return [PSCustomObject]@{ FileRef = $FileRef; QuarantinedTo = $destination }
 }
 
+function Get-KbUnexpectedLibraries {
+    <#
+        Read-only: lists document libraries that are LIVE in a site
+        but that ia-config.yaml's lifecycle_libraries does not
+        describe -- e.g. someone created an extra library by hand,
+        outside this project's "don't create anything not in the
+        config" discipline (CLAUDE.md rule 7). Half of the drift
+        picture 15-detect-drift.ps1 needs; the other half (an expected
+        library that's MISSING) is already covered by New-
+        KbSharePointLibrary's idempotent lookup and doesn't need a
+        separate function here.
+
+        Filters to BaseTemplate 101 (Document Library) and excludes a
+        hardcoded list of libraries a Communication Site provisions
+        automatically (Site Assets, Style Library, Form Templates,
+        Site Pages, Preservation Hold Library) -- that exclusion list
+        is a heuristic based on current Communication Site behavior,
+        not something confirmed against a real tenant. A tenant with
+        different default libraries (a different site template, a
+        customized site script, a hub-inherited default) could still
+        produce a false positive here. Unverified PnP surface, same
+        posture as everything else in this file that reads live list
+        metadata -- see Get-KbClaimsLoginName's docstring for what
+        "unverified" means in this repo.
+    #>
+    param(
+        [Parameter(Mandatory)][string[]]$ExpectedInternalNames,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    $knownSharePointDefaults = @('Site Assets', 'Style Library', 'Form Templates', 'Site Pages', 'Preservation Hold Library')
+
+    $liveLibraries = @(Get-PnPList -Connection $Connection -ErrorAction Stop | Where-Object {
+        $_.BaseTemplate -eq 101 -and -not $_.Hidden
+    })
+
+    return @($liveLibraries | Where-Object {
+        ($ExpectedInternalNames -notcontains $_.Title) -and
+        ($ExpectedInternalNames -notcontains $_.EntityTypeName) -and
+        ($knownSharePointDefaults -notcontains $_.Title)
+    } | ForEach-Object {
+        [PSCustomObject]@{ Title = $_.Title; InternalName = $_.EntityTypeName; Id = $_.Id.ToString() }
+    })
+}
+
+function Get-KbAdminMembershipDrift {
+    <#
+        Read-only, per-scope diff between provisioning/environments/
+        <Environment>-admins.yaml's declared administrator UPNs and
+        the LIVE administrator-group membership + consumer-group
+        ownership in the tenant -- "has someone been added or removed
+        outside 07-assign-scope-admins.ps1."
+
+        Reuses Get-KbMembershipDiff -- the EXACT SAME pure diff
+        function 07's Sync-KbGroupMembers/Sync-KbGroupOwners use to
+        decide what to write -- so this function's notion of "matches"
+        cannot quietly diverge from what 07 considers correct. Same
+        shared-source guarantee 12 already has with 11 for permissions,
+        applied here to admin membership.
+
+        A scope whose administrator/consumer group isn't resolved yet
+        in the overlay gets Status = 'GroupNotResolved' rather than
+        being diffed against nothing -- that's a MissingGroup finding
+        for the caller to report, not a membership-drift one; diffing
+        an unresolved group against a declared list would misreport
+        "everyone is missing" for a scope that hasn't been provisioned
+        yet at all.
+
+        Resolve-KbUserId throws on an unresolvable UPN (by design --
+        see its own docstring); this function catches that per-UPN so
+        one typo'd email in an admin declaration doesn't blank out the
+        whole scope's expected set, and instead surfaces as its own
+        entry in UnresolvableUpns.
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment,
+        [Parameter(Mandatory)]$Overlay
+    )
+
+    $declaration = Get-KbAdminDeclaration -Environment $Environment
+    $results = @()
+
+    foreach ($scope in $Config.scopes) {
+        $scopePath = Get-KbScopePath -Scope $scope
+        $adminGroupName = "grp-kb-$scopePath-administrator"
+        $consumerGroupName = "grp-kb-$scopePath-consumer"
+        $adminGroupId = $Overlay.entra_group_object_ids[$adminGroupName]
+        $consumerGroupId = $Overlay.entra_group_object_ids[$consumerGroupName]
+
+        if (-not $adminGroupId -or -not $consumerGroupId) {
+            $results += [PSCustomObject]@{ Scope = $scopePath; Status = 'GroupNotResolved'; MemberDiff = $null; OwnerDiff = $null; UnresolvableUpns = @() }
+            continue
+        }
+
+        $declaredUpns = @($declaration.scope_admins[$scopePath])
+        $unresolvable = @()
+        $declaredIds = @($declaredUpns | ForEach-Object {
+            $upn = $_
+            try { Resolve-KbUserId -UserPrincipalName $upn } catch { $unresolvable += $upn; $null }
+        } | Where-Object { $_ })
+
+        $currentMembers = @(Get-MgGroupMember -GroupId $adminGroupId -All -ErrorAction Stop | ForEach-Object { $_.Id })
+        $currentOwners = @(Get-MgGroupOwner -GroupId $consumerGroupId -All -ErrorAction Stop | ForEach-Object { $_.Id })
+
+        $memberDiff = Get-KbMembershipDiff -Current $currentMembers -Desired $declaredIds
+        $ownerDiff = Get-KbMembershipDiff -Current $currentOwners -Desired $declaredIds
+
+        $inSync = ($memberDiff.ToAdd.Count -eq 0 -and $memberDiff.ToRemove.Count -eq 0 -and $ownerDiff.ToAdd.Count -eq 0 -and $ownerDiff.ToRemove.Count -eq 0)
+        $status = if ($inSync) { 'InSync' } else { 'Drift' }
+
+        $results += [PSCustomObject]@{ Scope = $scopePath; Status = $status; MemberDiff = $memberDiff; OwnerDiff = $ownerDiff; UnresolvableUpns = $unresolvable }
+    }
+
+    return $results
+}
+
 function Register-KbKnowledgeSource {
     <#
         NOT IMPLEMENTED — deliberately. As of writing there isn't a
@@ -2159,4 +2276,6 @@ Export-ModuleMember -Function `
     Get-KbFileSignatureMatch, `
     Test-KbFileConformant, `
     Get-KbLibraryFileTypeFindings, `
-    Move-KbFileToQuarantine
+    Move-KbFileToQuarantine, `
+    Get-KbUnexpectedLibraries, `
+    Get-KbAdminMembershipDrift

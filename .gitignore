@@ -46,6 +46,12 @@ compliance/access-reviews/*
 !compliance/access-reviews/.gitkeep
 !compliance/access-reviews/README.md
 
+# Drift reports (AdminMembershipDrift findings can contain real UPNs) —
+# see compliance/drift-reports/README.md.
+compliance/drift-reports/*
+!compliance/drift-reports/.gitkeep
+!compliance/drift-reports/README.md
+
 # Python
 __pycache__/
 *.pyc
