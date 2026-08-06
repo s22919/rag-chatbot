@@ -1173,6 +1173,403 @@ function Add-KbContentTypeToLibrary {
     }
 }
 
+function Get-KbExpectedLibraryPermissions {
+    <#
+        The expected set of {Role; PermissionLevel} pairs for a single
+        lifecycle_libraries entry, derived from ia-config.yaml's
+        permission_roles[].applies_to_libraries. Pure function, no
+        Graph/PnP dependency. Both 11-assign-library-permissions.ps1
+        (which grants this) and 12-verify-library-permissions.ps1
+        (which checks it) call this SAME function via
+        Resolve-KbExpectedPermissions, so neither script can drift
+        from what the other considers correct — that shared-source
+        guarantee is the whole point of a verification script.
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)]$Library
+    )
+    $expected = @()
+    foreach ($roleName in $Config.permission_roles.PSObject.Properties.Name) {
+        $role = $Config.permission_roles.$roleName
+        if ($role.applies_to_libraries -contains $Library.key) {
+            $expected += [PSCustomObject]@{ Role = $roleName; PermissionLevel = $role.sharepoint_permission_level }
+        }
+    }
+    return $expected
+}
+
+function Get-KbExpectedSitePermissions {
+    <#
+        Site (web)-level expected {Role; PermissionLevel} pairs: any
+        role whose applies_to_libraries covers EVERY lifecycle_libraries
+        entry gets that permission level at the site level too, so it
+        can navigate/manage the site itself, not just specific
+        libraries. A role that only covers some libraries (e.g.
+        consumer, which excludes pending_approval/archive) gets
+        nothing at the site level — SharePoint grants it "Limited
+        Access" automatically once it has unique permissions on a
+        specific library below, without this script managing that
+        state explicitly. Deliberately derived from applies_to_libraries
+        rather than hardcoding a role name like 'administrator', so it
+        doesn't silently stop working if roles are ever renamed again
+        (see sharepoint-ia-design.md's Permissions model for the
+        history of that happening once already).
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $allLibraryKeys = @($Config.lifecycle_libraries | ForEach-Object { $_.key })
+    $expected = @()
+    foreach ($roleName in $Config.permission_roles.PSObject.Properties.Name) {
+        $role = $Config.permission_roles.$roleName
+        $coversAll = @($allLibraryKeys | Where-Object { $role.applies_to_libraries -notcontains $_ }).Count -eq 0
+        if ($coversAll) {
+            $expected += [PSCustomObject]@{ Role = $roleName; PermissionLevel = $role.sharepoint_permission_level }
+        }
+    }
+    return $expected
+}
+
+function Get-KbPermissionDiff {
+    <#
+        Pure diff between a securable object's CURRENT role
+        assignments (from Get-KbCurrentListRoleAssignments /
+        Get-KbCurrentWebRoleAssignments) and its EXPECTED ones (from
+        Resolve-KbExpectedPermissions). No Graph/PnP dependency —
+        fully unit-testable, which matters because this is the exact
+        comparison the whole "verify permissions match the config"
+        requirement rests on.
+
+        Returns:
+          ToGrant     — {LoginName; PermissionLevel}[] missing entirely,
+                        or present with the wrong permission level
+                        (revoked and re-granted, not patched in place).
+          ToRevoke    — {LoginName; Levels; Reason}[] present but not
+                        expected at all, or present with an extra/wrong
+                        level.
+          UnexpectedIndividuals — current assignments whose
+                        PrincipalType is 'User', always flagged
+                        regardless of anything else — a direct
+                        violation of CLAUDE.md rule 5 ("no SharePoint
+                        permission is ever granted to an individual
+                        user"), not just a config mismatch.
+    #>
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Current,
+        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Expected
+    )
+
+    $expectedByLogin = @{}
+    foreach ($e in $Expected) { $expectedByLogin[$e.LoginName] = $e.PermissionLevel }
+
+    $toGrant = @()
+    $toRevoke = @()
+    $unexpectedIndividuals = @()
+
+    foreach ($c in $Current) {
+        if ($c.PrincipalType -eq 'User') {
+            $unexpectedIndividuals += $c
+            continue
+        }
+        if (-not $expectedByLogin.ContainsKey($c.LoginName)) {
+            $toRevoke += [PSCustomObject]@{ LoginName = $c.LoginName; Levels = $c.Levels; Reason = 'not expected on this object at all' }
+            continue
+        }
+        $wantLevel = $expectedByLogin[$c.LoginName]
+        if ($c.Levels.Count -ne 1 -or $c.Levels[0] -ne $wantLevel) {
+            $toRevoke += [PSCustomObject]@{ LoginName = $c.LoginName; Levels = $c.Levels; Reason = "has [$($c.Levels -join ', ')], expected only [$wantLevel]" }
+            $toGrant += [PSCustomObject]@{ LoginName = $c.LoginName; PermissionLevel = $wantLevel }
+        }
+    }
+
+    $currentLogins = @($Current | ForEach-Object { $_.LoginName })
+    foreach ($e in $Expected) {
+        if ($currentLogins -notcontains $e.LoginName) {
+            $toGrant += [PSCustomObject]@{ LoginName = $e.LoginName; PermissionLevel = $e.PermissionLevel }
+        }
+    }
+
+    return [PSCustomObject]@{ ToGrant = $toGrant; ToRevoke = $toRevoke; UnexpectedIndividuals = $unexpectedIndividuals }
+}
+
+function Get-KbClaimsLoginName {
+    <#
+        Constructs the claims-encoded SharePoint login name for an
+        Entra ID security group: "c:0t.c|tenant|<objectId>".
+
+        THIS IS THE SINGLE LEAST-VERIFIED LINE IN THE WHOLE REPO.
+        Claims encoding prefixes for Entra groups have more than one
+        documented variant depending on claim/group type and tenant
+        configuration — c:0t.c is the commonly cited prefix for Azure
+        AD *security* groups specifically, but confirm this against a
+        real test tenant (e.g. by granting a known group permissions
+        through the SharePoint UI and inspecting its login name via
+        Get-PnPUser) before trusting 11-assign-library-permissions.ps1
+        against anything real. Everywhere this function's output is
+        used for a WRITE (Confirm-KbSharePointPrincipal via
+        -EnsurePrincipal), a wrong prefix fails loudly (the principal
+        can't be resolved/created). Everywhere it's used for a
+        read-only comparison (12-verify-library-permissions.ps1
+        without -EnsurePrincipal), Resolve-KbExpectedPermissions tries
+        a live Get-PnPUser lookup first specifically to reduce (not
+        eliminate) the risk of a false drift report from a
+        constructed-string mismatch — see its docstring.
+    #>
+    param([Parameter(Mandatory)][string]$EntraGroupObjectId)
+    return "c:0t.c|tenant|$EntraGroupObjectId"
+}
+
+function Confirm-KbSharePointPrincipal {
+    <# Ensures an Entra group is known to this site as a SharePoint principal (required before granting it permissions on some tenants) — looks it up first, creates it if not found. #>
+    param(
+        [Parameter(Mandatory)][string]$LoginName,
+        [Parameter(Mandatory)]$Connection
+    )
+    try {
+        return Get-PnPUser -Identity $LoginName -Connection $Connection -ErrorAction Stop
+    } catch {
+        return New-PnPUser -LoginName $LoginName -Connection $Connection -ErrorAction Stop
+    }
+}
+
+function Resolve-KbExpectedPermissions {
+    <#
+        Resolves {Role; PermissionLevel} pairs (from
+        Get-KbExpectedLibraryPermissions / Get-KbExpectedSitePermissions)
+        into {LoginName; PermissionLevel} by looking up each role's
+        Entra group object ID in the environment overlay and
+        constructing/resolving its SharePoint login name. Shared by
+        11 (assign, -EnsurePrincipal) and 12 (verify, no
+        -EnsurePrincipal — read-only) so neither script computes
+        "expected" differently.
+
+        Without -EnsurePrincipal, this tries a read-only Get-PnPUser
+        lookup to get the CANONICAL stored login name (SharePoint may
+        normalize the constructed claims string slightly) before
+        falling back to the raw constructed string. That fallback is a
+        real, accepted residual risk for the verify path: if the group
+        was never previously granted anything on this specific site,
+        there's nothing to look up yet — but in that case it's also
+        correctly absent from current role assignments, so the diff
+        still correctly reports it as missing regardless of exact
+        string form.
+
+        Throws if a role's group has no resolved object ID in this
+        environment's overlay — run 02-provision-entra-groups.ps1
+        first.
+    #>
+    param(
+        [Parameter(Mandatory)]$RolePermissions,
+        [Parameter(Mandatory)][string]$ScopePath,
+        [Parameter(Mandatory)]$Overlay,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$EnsurePrincipal
+    )
+
+    $resolved = @()
+    foreach ($rp in $RolePermissions) {
+        $roleKey = $rp.Role -replace '_', '-'
+        $groupName = "grp-kb-$ScopePath-$roleKey"
+        $objectId = $Overlay.entra_group_object_ids[$groupName]
+        if (-not $objectId) {
+            throw "Group '$groupName' has no resolved object ID in this environment — run 02-provision-entra-groups.ps1 first."
+        }
+        $claimsLogin = Get-KbClaimsLoginName -EntraGroupObjectId $objectId
+
+        if ($EnsurePrincipal) {
+            $principal = Confirm-KbSharePointPrincipal -LoginName $claimsLogin -Connection $Connection
+            $loginName = $principal.LoginName
+        } else {
+            try {
+                $principal = Get-PnPUser -Identity $claimsLogin -Connection $Connection -ErrorAction Stop
+                $loginName = $principal.LoginName
+            } catch {
+                $loginName = $claimsLogin
+            }
+        }
+
+        $resolved += [PSCustomObject]@{ Role = $rp.Role; GroupName = $groupName; LoginName = $loginName; PermissionLevel = $rp.PermissionLevel }
+    }
+    return $resolved
+}
+
+function Get-KbCurrentListRoleAssignments {
+    <#
+        Reads back a library's CURRENT role assignments via CSOM
+        property loading (Get-PnPProperty on RoleAssignments ->
+        Member/RoleDefinitionBindings) — PnP.PowerShell has no single
+        higher-level cmdlet that returns this shape directly. Filters
+        out pure "Limited Access" entries (SharePoint-system-managed,
+        auto-appearing wherever a principal has unique permissions
+        somewhere below — not something this project ever grants
+        directly, so surfacing it would just be noise).
+
+        This CSOM traversal is the second-least-verified read path in
+        this repo, after Get-KbClaimsLoginName — confirm the property
+        names (RoleAssignments, Member, RoleDefinitionBindings,
+        HasUniqueRoleAssignments) resolve as expected against your
+        installed PnP.PowerShell version.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    $list = Get-PnPList -Identity $InternalName -Includes HasUniqueRoleAssignments, RoleAssignments -Connection $Connection -ErrorAction Stop
+    $assignments = @()
+    foreach ($ra in $list.RoleAssignments) {
+        Get-PnPProperty -ClientObject $ra -Property Member, RoleDefinitionBindings -Connection $Connection | Out-Null
+        $levels = @($ra.RoleDefinitionBindings | Where-Object { $_.Name -ne 'Limited Access' } | ForEach-Object { $_.Name })
+        if ($levels.Count -eq 0) { continue }
+        $assignments += [PSCustomObject]@{
+            LoginName = $ra.Member.LoginName; Title = $ra.Member.Title
+            PrincipalType = $ra.Member.PrincipalType.ToString(); Levels = $levels
+        }
+    }
+    return [PSCustomObject]@{ HasUniqueRoleAssignments = $list.HasUniqueRoleAssignments; Assignments = $assignments }
+}
+
+function Get-KbCurrentWebRoleAssignments {
+    <# Same as Get-KbCurrentListRoleAssignments, for the site's root web instead of a list. A root web is never "inheriting" from anything (there's nothing above it), so there's no HasUniqueRoleAssignments concept to report here. #>
+    param([Parameter(Mandatory)]$Connection)
+
+    $web = Get-PnPWeb -Includes RoleAssignments -Connection $Connection -ErrorAction Stop
+    $assignments = @()
+    foreach ($ra in $web.RoleAssignments) {
+        Get-PnPProperty -ClientObject $ra -Property Member, RoleDefinitionBindings -Connection $Connection | Out-Null
+        $levels = @($ra.RoleDefinitionBindings | Where-Object { $_.Name -ne 'Limited Access' } | ForEach-Object { $_.Name })
+        if ($levels.Count -eq 0) { continue }
+        $assignments += [PSCustomObject]@{
+            LoginName = $ra.Member.LoginName; Title = $ra.Member.Title
+            PrincipalType = $ra.Member.PrincipalType.ToString(); Levels = $levels
+        }
+    }
+    return $assignments
+}
+
+function Set-KbUniqueListPermissions {
+    <#
+        Idempotent: breaks role inheritance on a library if it isn't
+        already broken (HasUniqueRoleAssignments = $false), clearing
+        any copied/inherited assignments in the process
+        (-CopyRoleAssignments:$false) so the library starts from a
+        clean slate that Sync-KbListPermissions then populates
+        explicitly — never left relying on whatever the site happened
+        to have at the moment of breaking.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    $current = Get-KbCurrentListRoleAssignments -InternalName $InternalName -Connection $Connection
+    if ($current.HasUniqueRoleAssignments) {
+        return [PSCustomObject]@{ Action = 'AlreadyUnique'; Detail = $null }
+    }
+    if ($DryRun) {
+        return [PSCustomObject]@{ Action = 'WouldBreakInheritance'; Detail = $null }
+    }
+    try {
+        Set-PnPList -Identity $InternalName -BreakRoleInheritance -CopyRoleAssignments:$false -ClearSubscopes:$true -Connection $Connection -ErrorAction Stop
+        return [PSCustomObject]@{ Action = 'BrokeInheritance'; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{ Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }; Detail = $_.Exception.Message }
+    }
+}
+
+function Sync-KbListPermissions {
+    <#
+        Breaks inheritance (if needed, via Set-KbUniqueListPermissions)
+        then declaratively reconciles a library's role assignments to
+        exactly $Expected — grants what's missing, revokes what
+        shouldn't be there (including fixing a wrong permission level
+        by revoking then re-granting, not patching in place). A full
+        sync, not additive-only, matching the same posture as
+        Sync-KbGroupMembers/Owners elsewhere in this module.
+
+        Individual-user assignments found during the read-back
+        (UnexpectedIndividuals in the diff) are reported but NOT
+        auto-revoked by this function — removing a human's direct
+        access automatically, with no review step, is a different risk
+        profile than reconciling group-level grants, and CLAUDE.md
+        rule 5 violations found this way deserve a look before
+        anything acts on them. See 11-assign-library-permissions.ps1's
+        docstring.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)]$Expected,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    $breakResult = Set-KbUniqueListPermissions -InternalName $InternalName -Connection $Connection -DryRun:$DryRun
+    if ($breakResult.Action -in @('PermissionDenied', 'Failed')) {
+        return [PSCustomObject]@{ BreakResult = $breakResult; Diff = $null; Errors = @($breakResult.Detail) }
+    }
+
+    $current = Get-KbCurrentListRoleAssignments -InternalName $InternalName -Connection $Connection
+    $diff = Get-KbPermissionDiff -Current $current.Assignments -Expected $Expected
+
+    $errors = @()
+    if (-not $DryRun -and $breakResult.Action -ne 'WouldBreakInheritance') {
+        foreach ($g in $diff.ToGrant) {
+            try {
+                Set-PnPListPermission -Identity $InternalName -User $g.LoginName -AddRole $g.PermissionLevel -Connection $Connection -ErrorAction Stop
+            } catch {
+                $errors += "Grant $($g.PermissionLevel) to $($g.LoginName) on $InternalName failed: $($_.Exception.Message)"
+            }
+        }
+        foreach ($r in $diff.ToRevoke) {
+            foreach ($level in $r.Levels) {
+                try {
+                    Set-PnPListPermission -Identity $InternalName -User $r.LoginName -RemoveRole $level -Connection $Connection -ErrorAction Stop
+                } catch {
+                    $errors += "Revoke $level from $($r.LoginName) on $InternalName failed: $($_.Exception.Message)"
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{ BreakResult = $breakResult; Diff = $diff; Errors = $errors }
+}
+
+function Sync-KbWebPermissions {
+    <# Same as Sync-KbListPermissions but for the site's root web — no break-inheritance step, a root web is already its own unique-permissions root. #>
+    param(
+        [Parameter(Mandatory)]$Expected,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    $current = Get-KbCurrentWebRoleAssignments -Connection $Connection
+    $diff = Get-KbPermissionDiff -Current $current -Expected $Expected
+
+    $errors = @()
+    if (-not $DryRun) {
+        foreach ($g in $diff.ToGrant) {
+            try {
+                Set-PnPWebPermission -User $g.LoginName -AddRole $g.PermissionLevel -Connection $Connection -ErrorAction Stop
+            } catch {
+                $errors += "Grant $($g.PermissionLevel) to $($g.LoginName) on site failed: $($_.Exception.Message)"
+            }
+        }
+        foreach ($r in $diff.ToRevoke) {
+            foreach ($level in $r.Levels) {
+                try {
+                    Set-PnPWebPermission -User $r.LoginName -RemoveRole $level -Connection $Connection -ErrorAction Stop
+                } catch {
+                    $errors += "Revoke $level from $($r.LoginName) on site failed: $($_.Exception.Message)"
+                }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{ Diff = $diff; Errors = $errors }
+}
+
 function Register-KbKnowledgeSource {
     <#
         NOT IMPLEMENTED — deliberately. As of writing there isn't a
@@ -1285,6 +1682,17 @@ Export-ModuleMember -Function `
     New-KbContentType, `
     Test-KbContentTypeAvailable, `
     Add-KbContentTypeToLibrary, `
+    Get-KbExpectedLibraryPermissions, `
+    Get-KbExpectedSitePermissions, `
+    Get-KbPermissionDiff, `
+    Get-KbClaimsLoginName, `
+    Confirm-KbSharePointPrincipal, `
+    Resolve-KbExpectedPermissions, `
+    Get-KbCurrentListRoleAssignments, `
+    Get-KbCurrentWebRoleAssignments, `
+    Set-KbUniqueListPermissions, `
+    Sync-KbListPermissions, `
+    Sync-KbWebPermissions, `
     Register-KbKnowledgeSource, `
     Test-KbLiveGroupExists, `
     Test-KbLiveSiteExists
