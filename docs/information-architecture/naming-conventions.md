@@ -39,14 +39,14 @@ Resulting library URL, e.g.: `/sites/kb-team-fin-ap/ApprovedStatic`.
 Pattern: `grp-kb-<scope_path>-<role>`
 
 - `<scope_path>` mirrors the site pattern minus the `kb-` prefix (avoids "kb" appearing twice): `org`, `dept-<code>`, `team-<dept_code>-<team_code>`
-- `<role>` is one of `admins`, `contributors`, `readers`, `archive-readers`
+- `<role>` is one of `administrator`, `consumer` — see `docs/information-architecture/ia-config.yaml`'s `permission_roles` for why this is 2 roles, not the finer-grained set an earlier draft used
 
 | Example | Meaning |
 |---|---|
-| `grp-kb-org-admins` | Org-wide scope administrators |
-| `grp-kb-dept-fin-readers` | General readers for Finance's approved content |
-| `grp-kb-team-fin-ap-contributors` | Authors/editors for the Accounts Payable team |
-| `grp-kb-team-eng-plat-archive-readers` | Records/compliance readers for Platform team's archive |
+| `grp-kb-org-administrator` | Org-wide scope administrators |
+| `grp-kb-dept-fin-consumer` | General read audience for Finance's approved content |
+| `grp-kb-team-fin-ap-administrator` | Administrators for the Accounts Payable team — owns the approval workflow, only population with archive access |
+| `grp-kb-team-eng-plat-consumer` | General read audience for the Platform team's approved content |
 
 Groups are **Entra ID security groups**, not Microsoft 365 Groups — deliberately, since M365 Groups bring Teams-linked self-service membership semantics that work against a controlled, HR-driven membership model. Group membership should be owned by whatever system of record manages department/team rosters (or reviewed on a fixed cadence if managed manually); SharePoint should never grant access to an individual user directly, only to one of these groups.
 

@@ -57,20 +57,20 @@ Copilot Studio's SharePoint/OneDrive knowledge source is registered against a **
 
 - **Reachability:** `agent_reachable: false` is set structurally in `ia-config.yaml` for the archive library in every scope, with no override path. The provisioning script must refuse to generate a Copilot Studio knowledge-source entry for any library where this flag is false.
 - **Deletion at 3 months:** implemented as a Microsoft Purview retention label auto-applied the moment an item lands in the Archive library, set to delete 90 days after label application. The `ArchivedDate` metadata column exists as an audit/visibility field (so a human can see at a glance when the clock started) — it is a record of the event, not the mechanism that drives deletion.
-- **Read access:** a narrow `archive_readers` group, separate from the scope's general `readers` group, since "who can see approved content" and "who can see what's about to be purged" are different populations (e.g., records/compliance staff).
+- **Read access:** `administrator` only — no separate archive-reader tier. See Permissions model below for why that population and the one running the approval workflow were folded together rather than kept as a third narrow role.
 
 ## Permissions model
 
-Every scope gets exactly four Entra ID security groups, mapped to SharePoint permission levels — never a direct user grant:
+Every scope gets exactly two Entra ID security groups, mapped to SharePoint permission levels — never a direct user grant:
 
 | Role | Applies to | Typical use |
 |---|---|---|
-| `admins` | All 4 libraries, Full Control | Site owners — "each scope has its own administrators" |
-| `contributors` | Approved-Static, Approved-Dynamic, Pending-Approval — Edit | Content authors/reviewers |
-| `readers` | Approved-Static, Approved-Dynamic only — Read | General audience for this scope |
-| `archive_readers` | Archive only — Read | Narrow, separate population (records/compliance) |
+| `administrator` | All 4 libraries, Full Control | Site owners — "each scope has its own administrators." Also runs the approval workflow and is the only population with any reason to view Archive |
+| `consumer` | Approved-Static, Approved-Dynamic only — Read | General audience for this scope |
 
-Note `readers` is deliberately **not** granted on Pending-Approval — unapproved content isn't broadly visible even to the same audience that can read approved content from that scope. This is lifecycle modulating audience's own groups, not a second permission boundary.
+Note `consumer` is deliberately **not** granted on Pending-Approval or Archive — unapproved content isn't broadly visible even to the same audience that can read approved content from that scope. This is lifecycle modulating audience's own groups, not a second permission boundary.
+
+This replaced an earlier 4-role draft (admins/contributors/readers/archive_readers). The collapse: a separate `contributors` tier turned out to add a permission distinction without a corresponding access need, since every content change already flows through the Power Automate approval workflow (`docs/requirements/traceability-matrix.md` FR-6d/e/f) rather than a direct SharePoint edit grant — end users submit, they don't edit in place. `archive_readers` folded into `administrator` on the same logic: the population that runs the approval workflow and the population with any compliance reason to see archived content were never actually different people in this design, so a third narrow tier was distinguishing a difference that didn't exist.
 
 ## Content types and metadata — no lifecycle column, by design
 
@@ -89,10 +89,10 @@ Audience scopes = 1 org-wide + 5 departments + 15 teams = **21 scopes**.
 |---|---|---|---|
 | Sites | 1 | **21** | One per scope, generated from the `scopes` list |
 | Libraries | 4 | **84** | Fixed lifecycle template × scopes |
-| Entra security groups | 4 | **84** | Fixed role template × scopes |
+| Entra security groups | 2 | **42** | Fixed role template × scopes (`administrator`, `consumer` — see Permissions model above) |
 | Content type definitions | — | **2** | Defined once, hub-syndicated — not per scope |
 | Custom metadata columns | — | **6** | Defined once as site columns — not per scope |
 
-**Total provisioned objects: 189** (21 sites + 84 libraries + 84 groups), plus 8 shared definitions (2 content types + 6 columns) that exist exactly once regardless of scope count.
+**Total provisioned objects: 147** (21 sites + 84 libraries + 42 groups), plus 8 shared definitions (2 content types + 6 columns) that exist exactly once regardless of scope count.
 
-The number that actually matters for maintainability isn't 189 — it's that **the only hand-maintained input is the 21-row `scopes` list** plus the fixed lifecycle/role templates, which are written once. Adding a 16th team is a one-line addition to `ia-config.yaml`; the provisioning script derives the 4 new libraries and 4 new groups that follow from it. If growth is expected to go materially beyond ~20–30 teams, revisit whether every team needs its own full 4-library site versus grouping smaller teams under their department scope — at that point site-count (not config complexity) becomes the real maintainability constraint.
+The number that actually matters for maintainability isn't 147 — it's that **the only hand-maintained input is the 21-row `scopes` list** plus the fixed lifecycle/role templates, which are written once. Adding a 16th team is a one-line addition to `ia-config.yaml`; the provisioning script derives the 4 new libraries and 2 new groups that follow from it. If growth is expected to go materially beyond ~20–30 teams, revisit whether every team needs its own full 4-library site versus grouping smaller teams under their department scope — at that point site-count (not config complexity) becomes the real maintainability constraint.

@@ -8,7 +8,8 @@ PowerShell scripts that provision this project's Entra ID groups, SharePoint sit
 - `Install-Module powershell-yaml -Scope CurrentUser` (parses `ia-config.yaml`)
 - `Install-Module Az.KeyVault -Scope CurrentUser` (secret resolution — see `Get-KbSecret`)
 - `Install-Module Pester -Scope CurrentUser` (to run `tests/`)
-- For real (non-dry-run) execution, the tenant-calling functions in `modules/KbProvisioning.psm1` are currently stubs pending confirmation of your installed module versions' current cmdlet signatures: `Microsoft.Graph.Groups` (groups), `PnP.PowerShell` (sites/libraries/retention), and the Copilot Studio provisioning surface (`pac` CLI or Power Platform API — not settled as of writing). Implement each stub against your verified module versions before running anything beyond a dry run.
+- `Install-Module Microsoft.Graph.Authentication, Microsoft.Graph.Groups -Scope CurrentUser` — required for `02-provision-entra-groups.ps1`, which is a real, non-stub implementation (`Get-MgGroup`/`New-MgGroup`/`Get-MgContext`). Requires an active `Connect-MgGraph` session holding `Group.Read.All` (dry-run) or `Group.ReadWrite.All` (real run) — see `00-connect.ps1`.
+- The remaining tenant-calling functions in `modules/KbProvisioning.psm1` are still stubs pending confirmation of your installed module versions' current cmdlet signatures: `PnP.PowerShell` (sites/libraries/retention) and the Copilot Studio provisioning surface (`pac` CLI or Power Platform API — not settled as of writing). Implement each against your verified module versions before running the scripts that depend on them beyond a dry run.
 
 ## Config, secrets, and environments
 
@@ -22,17 +23,20 @@ Copy `config/.env.example` to `config/.env` for local dev (gitignored, never com
 |---|---|---|
 | `00-connect.ps1` | Yes | Establishes authenticated sessions using a Key Vault-resolved credential. Stub — see its docstring |
 | `01-validate-config.ps1` | No | Validates `ia-config.yaml` against its own `governance_rules`. Run this first, and in CI on every PR touching that file |
-| `02-provision-entra-groups.ps1 -Environment <dev\|test\|prod>` | Dry-run only until `New-KbEntraGroup` is implemented | Creates the 4 security groups per scope; records resulting object IDs into that environment's overlay |
+| `02-provision-entra-groups.ps1 -Environment <dev\|test\|prod> [-DryRun] [-OutputJson <path>]` | Yes — real Microsoft Graph calls | **Implemented.** Idempotent, re-runnable: creates the 2 security groups (`administrator`, `consumer`) per scope that don't already exist, records object IDs into that environment's overlay. `-DryRun` prints the diff without writing. Fails loudly (exit 2) on insufficient Graph permissions before any write; aborts the run on the first mid-run permission error rather than partially applying. See its docstring for the full exit-code contract |
 | `03-provision-sites-and-libraries.ps1 -Environment <dev\|test\|prod>` | Dry-run only until `New-KbSharePoint*` is implemented | Creates 1 site + 4 libraries per scope; records resulting site IDs into that environment's overlay |
 | `04-apply-archive-retention.ps1 -Environment <dev\|test\|prod>` | Dry-run only | Binds each scope's Archive library to the 90-day-delete retention label |
 | `05-register-knowledge-sources.ps1 -Environment <dev\|test\|prod>` | Dry-run only until `Register-KbKnowledgeSource` is implemented | Registers library-level (never site-level, never archive) knowledge sources |
 | `06-validate-environment.ps1 -Environment <dev\|test\|prod>` | Partial — local checks always run; live existence checks are stubs | **Fails loudly** if a group or site `ia-config.yaml` expects has no resolved ID in that environment's overlay, or a resolved ID no longer exists live. Safe to run any time, including in CI on a schedule for drift detection |
 
-Everything except `01-validate-config.ps1` and the local half of `06-validate-environment.ps1` currently prints a dry-run listing of what it *would* do rather than calling a live tenant — the tenant-calling functions are intentionally left unimplemented (see `modules/KbProvisioning.psm1`) rather than shipping something unverified against a real directory. Implement each stub, verify it against a test environment, then remove the corresponding `Write-Host "Would..."` line.
+Everything except `01-validate-config.ps1`, `02-provision-entra-groups.ps1`, and the local half of `06-validate-environment.ps1` currently prints a dry-run listing of what it *would* do rather than calling a live tenant — those remaining tenant-calling functions are intentionally left unimplemented (see `modules/KbProvisioning.psm1`) rather than shipping something unverified against a real directory. Implement each stub, verify it against a test environment, then remove the corresponding `Write-Host "Would..."` line.
 
 ## Tests
 
 ```powershell
 Invoke-Pester provisioning/tests/ValidateConfig.Tests.ps1
 Invoke-Pester provisioning/tests/EnvironmentValidation.Tests.ps1
+Invoke-Pester provisioning/tests/EntraGroupProvisioning.Tests.ps1
 ```
+
+`EntraGroupProvisioning.Tests.ps1` mocks `Get-MgGroup`/`New-MgGroup`/`Get-MgContext` — it verifies the idempotency, dry-run, and permission-failure-classification logic without needing a real Graph session or the Microsoft.Graph modules installed. Written against documented Pester 5 `Mock` semantics but not executed in the environment this repo was scaffolded in (no PSGallery access there — see the note in that file). Run it before trusting `02-provision-entra-groups.ps1` against a real tenant.

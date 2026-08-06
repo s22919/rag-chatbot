@@ -18,31 +18,35 @@ naming:
     team: "/sites/kb-team-{dept_code}-{code}"
   library_internal_name_template: "{lifecycle_key}"        # e.g. ApprovedStatic
   library_display_name_template: "{lifecycle_display}"     # e.g. "Approved – Static"
-  group_name_template: "grp-kb-{scope_path}-{role}"        # e.g. grp-kb-dept-fin-readers
+  group_name_template: "grp-kb-{scope_path}-{role}"        # e.g. grp-kb-dept-fin-consumer
   hub_site: "kb-org"   # navigational association only — grants no permission inheritance
 
 # ---------------------------------------------------------------------
-# Permission roles: the four Entra ID security groups every scope gets.
+# Permission roles: the two Entra ID security groups every scope gets.
 # All SharePoint access resolves to one of these groups — never to an
 # individual user.
+#
+# Simplified from an earlier 4-role model (admins/contributors/readers/
+# archive_readers) to 2. Rationale: every content change already flows
+# through the Power Automate approval workflow (accept/reject/
+# reassign/return-for-correction — see docs/requirements/
+# traceability-matrix.md FR-6d/e/f), so end users never need a direct
+# SharePoint "Edit" grant of their own — a separate "contributor" tier
+# added a permission distinction without a corresponding access need.
+# Archive access folds into administrator only: the population that
+# manages the approval workflow and the population that would ever
+# have a compliance/records reason to look at archived content are
+# treated as the same group, not split into a third narrow tier.
 # ---------------------------------------------------------------------
 permission_roles:
-  admins:
+  administrator:
     sharepoint_permission_level: "Full Control"
     applies_to_libraries: [approved_static, approved_dynamic, pending_approval, archive]
-    description: "Site owners for this scope. One per scope, per the 'each scope has its own administrators' constraint."
-  contributors:
-    sharepoint_permission_level: "Edit"
-    applies_to_libraries: [approved_static, approved_dynamic, pending_approval]
-    description: "Content authors/reviewers for this scope."
-  readers:
+    description: "Site owners for this scope, run the approval workflow, and are the only population with any reason to view archive. One per scope, per the 'each scope has its own administrators' constraint."
+  consumer:
     sharepoint_permission_level: "Read"
     applies_to_libraries: [approved_static, approved_dynamic]
-    description: "General audience for this scope. Deliberately excludes pending_approval and archive."
-  archive_readers:
-    sharepoint_permission_level: "Read"
-    applies_to_libraries: [archive]
-    description: "Narrow, separate population (e.g. records/compliance) for archived content. Never the agent."
+    description: "General audience for this scope. Deliberately excludes pending_approval and archive — read-only on published content."
 
 # ---------------------------------------------------------------------
 # Metadata columns: defined once as site columns, referenced by key from

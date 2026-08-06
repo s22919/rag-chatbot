@@ -24,7 +24,7 @@ I found a **fourth gap you didn't ask about** that belongs in the same bucket �
 | FR-4 | Org-specific app; users identified via Microsoft account | Teams' built-in Entra ID sign-in + Copilot Studio's automatic Teams SSO context | ✅ Native | Identity arrives with the Teams session; no separate login topic needed |
 | FR-5 | User-friendly UI for low-IT-literacy users | Adaptive Cards + guided Topics (Multiple Choice / Attachment question types) | ✅ Native (composed) | Not a single toggle — an outcome of using button-driven, guided dialog instead of free-text-only prompts throughout |
 | FR-6a | KB split into general / department / team | SharePoint site-per-scope topology (IA design) | ✅ Native | Already designed |
-| FR-6b | Each scope has its own administrators | Entra ID security groups (`*-admins`) + SharePoint site owners (IA design) | ✅ Native | Already designed |
+| FR-6b | Each scope has its own administrators | Entra ID security groups (`*-administrator`) + SharePoint site owners (IA design) | ✅ Native | Already designed |
 | FR-6c | Admins manage their group's membership | Entra ID delegated group ownership (My Groups self-service) | ✅ Native | Group owners manage membership without needing tenant-wide admin roles |
 | FR-6d | Admin can accept / reject an uploaded file | Power Automate "Start and wait for an approval" with custom response options | ✅ Native | Mature, first-class capability |
 | FR-6e | Admin can **reassign** the file's destination group | — | ❌ Not natively supported | See gap analysis. Different audience scopes are different SharePoint site collections by design (IA doc) — moving a file between them isn't a single native connector action |

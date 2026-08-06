@@ -343,21 +343,149 @@ function Test-KbEnvironmentReferences {
     return @{ Errors = $errors; Warnings = $warnings }
 }
 
+function Test-KbGraphPermissionError {
+    <#
+        Best-effort classification of a Graph SDK exception as a
+        permission/authorization failure vs. something else (bad
+        request, throttling, transient network error). Matches on
+        well-known Graph error codes/message substrings rather than a
+        specific .NET exception type, since the exact exception shape
+        has varied across Microsoft.Graph module versions — this is
+        the pragmatic option, not a guaranteed one. Re-verify these
+        patterns still match if you upgrade the module and this stops
+        catching real permission errors.
+    #>
+    param([Parameter(Mandatory)]$ErrorRecord)
+
+    $message = $ErrorRecord.Exception.Message
+    $patterns = @(
+        'Authorization_RequestDenied',
+        'Insufficient privileges',
+        'insufficient privileges',
+        'Access is denied',
+        'does not have sufficient privileges'
+    )
+    foreach ($p in $patterns) {
+        if ($message -match [regex]::Escape($p)) { return $true }
+    }
+    return $false
+}
+
+function Test-KbGraphWriteScope {
+    <#
+        Pre-flight permission check — run this BEFORE any New-MgGroup
+        calls so a missing scope fails loudly and immediately, instead
+        of silently partially-provisioning some groups and failing
+        confusingly on a later one. Throws (doesn't return $false) so
+        callers fail closed by default.
+
+        Checks the CURRENT session's granted scopes (Get-MgContext),
+        which is a necessary but not sufficient condition — a tenant
+        could still block the operation for other reasons (conditional
+        access, directory-level restrictions) even with the right
+        scope consented. This catches the common case (wrong/missing
+        consent) cheaply and early; it is not a substitute for the
+        per-call PermissionDenied handling in New-KbEntraGroup, which
+        is the backstop for everything this check can't see.
+    #>
+    param([switch]$DryRun)
+
+    $context = Get-MgContext
+    if (-not $context) {
+        throw "No active Microsoft Graph session. Run Connect-MgGraph (see provisioning/scripts/00-connect.ps1) before running this script."
+    }
+
+    $requiredScopes = if ($DryRun) { @('Group.Read.All', 'Group.ReadWrite.All') } else { @('Group.ReadWrite.All') }
+    $granted = @($context.Scopes)
+    $hasRequired = @($requiredScopes | Where-Object { $granted -contains $_ }).Count -gt 0
+
+    if (-not $hasRequired) {
+        $need = if ($DryRun) { 'Group.Read.All (or Group.ReadWrite.All)' } else { 'Group.ReadWrite.All' }
+        throw "Insufficient Microsoft Graph permissions: this session holds [$($granted -join ', ')], but $need is required. Reconnect with the right scope (or have an admin consent to it) before running this script."
+    }
+}
+
 function New-KbEntraGroup {
     <#
-        NOT IMPLEMENTED — tenant-specific. Verify the current
-        Microsoft.Graph.Groups cmdlet surface (New-MgGroup and its
-        parameter set for security-enabled, non-mail-enabled groups)
-        against your installed module version before wiring this up;
-        it has changed across module versions. Intentionally left
-        unimplemented rather than shipping something unverified
-        against a real directory.
+        Idempotent create-or-confirm for a single Entra ID security
+        group. Looks the group up by displayName first (Get-MgGroup);
+        only calls New-MgGroup if nothing matches. If more than one
+        group already has that displayName (Entra doesn't enforce
+        uniqueness), returns Action = 'Ambiguous' rather than guessing
+        which one is "the" group or creating a third.
+
+        Does NOT reconcile properties on an existing group against
+        what's expected (security-enabled, non-mail-enabled) —
+        idempotency here means "create if missing," not "fix drift on
+        what's already there." A group that exists with the right name
+        but wrong settings won't be caught by this function.
+
+        Requires an active Connect-MgGraph session with Group.Read.All
+        (dry-run) or Group.ReadWrite.All (real run) — call
+        Test-KbGraphWriteScope once before looping over many groups
+        rather than relying on this function to catch a missing scope
+        on every single call.
+
+        Returns a PSCustomObject: { Name; Action; ObjectId; Detail }
+        where Action is one of AlreadyExists / WouldCreate / Created /
+        Ambiguous / PermissionDenied / Failed. Never throws for a
+        per-group failure — callers decide how to react (see
+        provisioning/scripts/02-provision-entra-groups.ps1, which
+        aborts the remaining loop on the first PermissionDenied but
+        continues past a plain Failed).
     #>
     param(
         [Parameter(Mandatory)][string]$DisplayName,
-        [Parameter(Mandatory)][string]$MailNickname
+        [Parameter(Mandatory)][string]$MailNickname,
+        [switch]$DryRun
     )
-    throw "New-KbEntraGroup is a stub. Implement against your verified Microsoft.Graph.Groups module version before use."
+
+    $escaped = $DisplayName.Replace("'", "''")
+
+    try {
+        $existing = @(Get-MgGroup -Filter "displayName eq '$escaped'" -All -ErrorAction Stop)
+    } catch {
+        $isPermissionError = Test-KbGraphPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Name     = $DisplayName
+            Action   = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            ObjectId = $null
+            Detail   = "Lookup failed: $($_.Exception.Message)"
+        }
+    }
+
+    if ($existing.Count -gt 1) {
+        return [PSCustomObject]@{
+            Name = $DisplayName; Action = 'Ambiguous'; ObjectId = $null
+            Detail = "$($existing.Count) groups already exist with this display name — resolve manually (rename or delete the duplicate) before re-running."
+        }
+    }
+    if ($existing.Count -eq 1) {
+        return [PSCustomObject]@{
+            Name = $DisplayName; Action = 'AlreadyExists'; ObjectId = $existing[0].Id; Detail = $null
+        }
+    }
+
+    if ($DryRun) {
+        return [PSCustomObject]@{
+            Name = $DisplayName; Action = 'WouldCreate'; ObjectId = $null; Detail = $null
+        }
+    }
+
+    try {
+        $created = New-MgGroup -DisplayName $DisplayName -MailNickname $MailNickname -SecurityEnabled:$true -MailEnabled:$false -GroupTypes @() -ErrorAction Stop
+        return [PSCustomObject]@{
+            Name = $DisplayName; Action = 'Created'; ObjectId = $created.Id; Detail = $null
+        }
+    } catch {
+        $isPermissionError = Test-KbGraphPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Name     = $DisplayName
+            Action   = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            ObjectId = $null
+            Detail   = $_.Exception.Message
+        }
+    }
 }
 
 function New-KbSharePointSite {
@@ -404,16 +532,27 @@ function Register-KbKnowledgeSource {
 
 function Test-KbLiveGroupExists {
     <#
-        NOT IMPLEMENTED — the live-tenant half of environment
-        validation for a single resolved group object ID. Expected to
-        wrap Get-MgGroup -GroupId $ObjectId and return $false on a
-        not-found rather than letting the error propagate uncaught.
-        Verify against your installed Microsoft.Graph.Groups module
-        version before wiring in — left as a stub rather than an
-        unverified implementation, same reasoning as New-KbEntraGroup.
+        The live-tenant half of environment validation for a single
+        resolved group object ID: does it still exist? Returns $false
+        on a clean not-found (404) rather than letting that propagate
+        as an error — a deleted group is an expected, checkable state,
+        not an exceptional one. Re-throws anything else (permission
+        errors, throttling) rather than masking it as "doesn't exist,"
+        since those aren't the same finding and 06-validate-
+        environment.ps1 already has its own try/catch around this call
+        to report the distinction.
     #>
     param([Parameter(Mandatory)][string]$ObjectId)
-    throw "Test-KbLiveGroupExists is a stub. Implement against your verified Microsoft.Graph.Groups module version before use."
+
+    try {
+        Get-MgGroup -GroupId $ObjectId -ErrorAction Stop | Out-Null
+        return $true
+    } catch {
+        if ($_.Exception.Message -match 'Request_ResourceNotFound' -or $_.Exception.Message -match 'does not exist' -or $_.Exception.Message -match '404') {
+            return $false
+        }
+        throw
+    }
 }
 
 function Test-KbLiveSiteExists {
@@ -436,6 +575,8 @@ Export-ModuleMember -Function `
     Save-KbEnvironmentOverlay, `
     Get-KbAbsoluteSiteUrl, `
     Test-KbEnvironmentReferences, `
+    Test-KbGraphPermissionError, `
+    Test-KbGraphWriteScope, `
     New-KbEntraGroup, `
     New-KbSharePointSite, `
     New-KbSharePointLibrary, `

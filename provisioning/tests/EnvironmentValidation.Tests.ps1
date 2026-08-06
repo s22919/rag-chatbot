@@ -32,17 +32,17 @@ Describe 'Get-KbEnvironmentOverlay' {
 
 Describe 'Get-KbExpectedGroupNames / Get-KbExpectedSitePaths' {
 
-    It 'produces 4 groups and 1 site per scope (21 scopes -> 84 groups, 21 sites)' {
+    It 'produces 2 groups and 1 site per scope (21 scopes -> 42 groups, 21 sites)' {
         $groups = Get-KbExpectedGroupNames -Config $script:Config
         $sites = Get-KbExpectedSitePaths -Config $script:Config
-        $groups.Count | Should -Be ($script:Config.scopes.Count * 4)
+        $groups.Count | Should -Be ($script:Config.scopes.Count * 2)
         $sites.Count | Should -Be $script:Config.scopes.Count
     }
 
     It 'matches the naming convention for a known department scope' {
         $groups = Get-KbExpectedGroupNames -Config $script:Config
-        $groups.Name | Should -Contain 'grp-kb-dept-fin-readers'
-        $groups.Name | Should -Contain 'grp-kb-dept-fin-archive-readers'
+        $groups.Name | Should -Contain 'grp-kb-dept-fin-consumer'
+        $groups.Name | Should -Contain 'grp-kb-dept-fin-administrator'
     }
 
     It 'matches the naming convention for a known team scope' {
@@ -76,8 +76,8 @@ Describe 'Test-KbEnvironmentReferences' {
 
     It 'flags an orphaned group entry that ia-config.yaml no longer references' {
         $overlay = Get-KbEnvironmentOverlay -Environment 'dev'
-        $overlay.entra_group_object_ids['grp-kb-team-doesnotexist-readers'] = [guid]::NewGuid().ToString()
+        $overlay.entra_group_object_ids['grp-kb-team-doesnotexist-consumer'] = [guid]::NewGuid().ToString()
         $result = Test-KbEnvironmentReferences -Config $script:Config -Overlay $overlay
-        $result.Warnings | Should -Contain "Group 'grp-kb-team-doesnotexist-readers' has a cached object ID but is no longer referenced by ia-config.yaml — confirm it was deliberately deprovisioned, then remove this entry."
+        $result.Warnings | Should -Contain "Group 'grp-kb-team-doesnotexist-consumer' has a cached object ID but is no longer referenced by ia-config.yaml — confirm it was deliberately deprovisioned, then remove this entry."
     }
 }
