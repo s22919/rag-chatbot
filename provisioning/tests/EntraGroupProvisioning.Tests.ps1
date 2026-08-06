@@ -1,6 +1,6 @@
 <#
     Pester tests for the Graph-calling group-provisioning logic
-    (New-KbEntraGroup, Assert-KbGraphScopes, Test-KbGraphPermissionError)
+    (New-KbEntraGroup, Assert-KbGraphScopes, Test-KbPermissionError)
     using Mock to fake Get-MgGroup/New-MgGroup/Get-MgContext — no real
     Microsoft.Graph modules or tenant access required to run these.
     Requires Pester 5+ (Mock -CommandName works on commands that
@@ -21,19 +21,26 @@ BeforeAll {
     Import-Module "$PSScriptRoot/../modules/KbProvisioning.psm1" -Force
 }
 
-Describe 'Test-KbGraphPermissionError' {
+Describe 'Test-KbPermissionError' {
     It 'classifies a known Authorization_RequestDenied message as a permission error' {
         $err = $null
         try { throw 'Code: Authorization_RequestDenied Message: Insufficient privileges to complete the operation.' }
         catch { $err = $_ }
-        Test-KbGraphPermissionError -ErrorRecord $err | Should -BeTrue
+        Test-KbPermissionError -ErrorRecord $err | Should -BeTrue
+    }
+
+    It 'classifies a PnP/SPO 403 Forbidden message as a permission error too' {
+        $err = $null
+        try { throw 'The remote server returned an error: (403) Forbidden.' }
+        catch { $err = $_ }
+        Test-KbPermissionError -ErrorRecord $err | Should -BeTrue
     }
 
     It 'does not classify an unrelated error as a permission error' {
         $err = $null
         try { throw 'The remote server returned an error: (429) Too Many Requests.' }
         catch { $err = $_ }
-        Test-KbGraphPermissionError -ErrorRecord $err | Should -BeFalse
+        Test-KbPermissionError -ErrorRecord $err | Should -BeFalse
     }
 }
 

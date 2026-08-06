@@ -16,12 +16,15 @@
                  group/site needs deliberate cleanup.
 
     The live-existence check (Test-KbLiveGroupExists /
-    Test-KbLiveSiteExists) is currently a stub — see
-    KbProvisioning.psm1. Without it, this script still catches every
-    "never resolved" case (the more common failure in practice — a
-    provisioning step that silently didn't run) but not "resolved ID
-    was later deleted out from under us" until those stubs are
-    implemented against a verified module version.
+    Test-KbLiveSiteExists) is a real implementation for both groups
+    (Microsoft Graph) and sites (PnP.PowerShell, via a PnP admin
+    connection this script establishes for itself). If either
+    connection/module isn't available, that half of the live check is
+    skipped with a warning rather than failing the whole run — this
+    script still catches every "never resolved" case either way (the
+    more common failure in practice — a provisioning step that
+    silently didn't run); only "resolved ID was later deleted out from
+    under us" depends on the live check actually running.
 #>
 
 param(
@@ -57,10 +60,22 @@ foreach ($entry in $overlay.entra_group_object_ids.GetEnumerator()) {
         Write-Host "  (skipped live check for group '$($entry.Key)': $($_.Exception.Message))" -ForegroundColor DarkYellow
     }
 }
+$pnpAdminConnection = $null
+if (Get-Module -ListAvailable -Name PnP.PowerShell) {
+    try {
+        $pnpAdminConnection = Connect-KbPnPAdmin -Overlay $overlay
+    } catch {
+        Write-Host "  (skipping all site live checks — could not establish a PnP admin connection: $($_.Exception.Message))" -ForegroundColor DarkYellow
+    }
+} else {
+    Write-Host "  (skipping all site live checks — PnP.PowerShell is not installed)" -ForegroundColor DarkYellow
+}
+
 foreach ($entry in $overlay.resolved_sites.GetEnumerator()) {
     if ([string]::IsNullOrWhiteSpace($entry.Value)) { continue }
+    if (-not $pnpAdminConnection) { continue }
     try {
-        if (-not (Test-KbLiveSiteExists -SiteId $entry.Value)) {
+        if (-not (Test-KbLiveSiteExists -SiteId $entry.Value -Connection $pnpAdminConnection)) {
             $result.Errors += "Site '$($entry.Key)' resolves to site ID '$($entry.Value)' in the overlay, but that site does not exist live in the '$Environment' tenant."
         }
     } catch {

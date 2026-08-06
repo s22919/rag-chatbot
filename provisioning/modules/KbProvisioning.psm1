@@ -188,6 +188,29 @@ function Get-KbSitePath {
     }
 }
 
+function ConvertTo-KbPascalCase {
+    <#
+        'approved_static' -> 'ApprovedStatic'. ia-config.yaml's
+        lifecycle_libraries keys are snake_case (matching the rest of
+        the file's key style), but docs/information-architecture/
+        naming-conventions.md documents the library *internal
+        (URL-safe) name* as PascalCase ('ApprovedStatic', not
+        'approved_static') — this is the conversion that reconciles
+        the two. Pure string function, no config/Graph/PnP dependency.
+    #>
+    param([Parameter(Mandatory)][string]$SnakeCase)
+
+    ($SnakeCase -split '_' | ForEach-Object {
+        if ($_.Length -gt 0) { $_.Substring(0, 1).ToUpper() + $_.Substring(1) } else { '' }
+    }) -join ''
+}
+
+function Get-KbLibraryInternalName {
+    <# The naming-conventions.md-documented internal/URL-safe name for a lifecycle_libraries entry, e.g. 'ApprovedStatic'. #>
+    param([Parameter(Mandatory)]$Library)
+    return ConvertTo-KbPascalCase -SnakeCase $Library.key
+}
+
 function Get-KbExpectedGroupNames {
     <#
         The full set of Entra group names ia-config.yaml implies for
@@ -343,17 +366,21 @@ function Test-KbEnvironmentReferences {
     return @{ Errors = $errors; Warnings = $warnings }
 }
 
-function Test-KbGraphPermissionError {
+function Test-KbPermissionError {
     <#
-        Best-effort classification of a Graph SDK exception as a
+        Best-effort classification of an exception as a
         permission/authorization failure vs. something else (bad
-        request, throttling, transient network error). Matches on
-        well-known Graph error codes/message substrings rather than a
-        specific .NET exception type, since the exact exception shape
-        has varied across Microsoft.Graph module versions — this is
+        request, throttling, transient network error) — shared by both
+        Microsoft Graph calls (New-KbEntraGroup) and PnP/SPO calls
+        (New-KbSharePointSite, New-KbSharePointLibrary), since both
+        surface authorization failures as message text rather than a
+        distinguishable exception type. Matches on well-known error
+        code/message substrings rather than a specific .NET exception
+        type — the exact exception shape has varied across both
+        Microsoft.Graph and PnP.PowerShell module versions, so this is
         the pragmatic option, not a guaranteed one. Re-verify these
-        patterns still match if you upgrade the module and this stops
-        catching real permission errors.
+        patterns still match if you upgrade either module and this
+        stops catching real permission errors.
     #>
     param([Parameter(Mandatory)]$ErrorRecord)
 
@@ -363,10 +390,14 @@ function Test-KbGraphPermissionError {
         'Insufficient privileges',
         'insufficient privileges',
         'Access is denied',
-        'does not have sufficient privileges'
+        'does not have sufficient privileges',
+        'Access denied',
+        '\(403\)',
+        'Forbidden',
+        'does not have permission'
     )
     foreach ($p in $patterns) {
-        if ($message -match [regex]::Escape($p)) { return $true }
+        if ($message -match $p) { return $true }
     }
     return $false
 }
@@ -624,7 +655,7 @@ function New-KbEntraGroup {
     try {
         $existing = @(Get-MgGroup -Filter "displayName eq '$escaped'" -All -ErrorAction Stop)
     } catch {
-        $isPermissionError = Test-KbGraphPermissionError -ErrorRecord $_
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
         return [PSCustomObject]@{
             Name     = $DisplayName
             Action   = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
@@ -657,7 +688,7 @@ function New-KbEntraGroup {
             Name = $DisplayName; Action = 'Created'; ObjectId = $created.Id; Detail = $null
         }
     } catch {
-        $isPermissionError = Test-KbGraphPermissionError -ErrorRecord $_
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
         return [PSCustomObject]@{
             Name     = $DisplayName
             Action   = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
@@ -667,24 +698,186 @@ function New-KbEntraGroup {
     }
 }
 
-function New-KbSharePointSite {
-    <# NOT IMPLEMENTED — tenant-specific. Expected to wrap PnP.PowerShell's New-PnPSite. #>
+function Connect-KbPnPAdmin {
+    <#
+        Connects to the SharePoint Admin Center for tenant-level site
+        operations (create/existence-check) — cert-based app-only
+        auth, credentials resolved from env vars + Key Vault (never a
+        literal in this repo — CLAUDE.md rule 8). Returns a connection
+        object; pass it explicitly via -Connection to every PnP cmdlet
+        rather than relying on PnP's ambient "current connection"
+        state, so a script juggling an admin connection and many
+        per-site connections (see Connect-KbPnPSite) can't accidentally
+        run a call against the wrong site.
+
+        Requires KB_APP_CLIENT_ID (existing) and a new env var,
+        KB_APP_CERT_THUMBPRINT — a certificate thumbprint, not a
+        secret itself (the private key lives in the local machine/user
+        certificate store, referenced by thumbprint only), so it's
+        fine alongside the other non-secret identifiers in
+        provisioning/config/.env.example.
+    #>
+    param([Parameter(Mandatory)]$Overlay)
+
+    $clientId = Get-KbRequiredEnv -Name 'KB_APP_CLIENT_ID'
+    $thumbprint = Get-KbRequiredEnv -Name 'KB_APP_CERT_THUMBPRINT'
+    return Connect-PnPOnline -Url $Overlay.tenant.admin_url -ClientId $clientId -Tenant $Overlay.tenant.entra_tenant_id -Thumbprint $thumbprint -ReturnConnection -ErrorAction Stop
+}
+
+function Connect-KbPnPSite {
+    <# Same auth as Connect-KbPnPAdmin, scoped to a single site — needed because library operations (New-PnPList, Get-PnPList) run against a specific site's context, not the admin center. #>
     param(
         [Parameter(Mandatory)][string]$Url,
-        [Parameter(Mandatory)][string]$Title
+        [Parameter(Mandatory)]$Overlay
     )
-    throw "New-KbSharePointSite is a stub. Implement against PnP.PowerShell before use."
+
+    $clientId = Get-KbRequiredEnv -Name 'KB_APP_CLIENT_ID'
+    $thumbprint = Get-KbRequiredEnv -Name 'KB_APP_CERT_THUMBPRINT'
+    return Connect-PnPOnline -Url $Url -ClientId $clientId -Tenant $Overlay.tenant.entra_tenant_id -Thumbprint $thumbprint -ReturnConnection -ErrorAction Stop
+}
+
+function New-KbSharePointSite {
+    <#
+        Idempotent create-or-confirm for a single SharePoint site,
+        mirroring New-KbEntraGroup's contract. Looks the site up by
+        URL first (Get-PnPTenantSite); URLs are unique by construction
+        so there's no 'Ambiguous' case the way there was for Entra
+        group display names.
+
+        Deliberately creates a **Communication Site**
+        (-Type CommunicationSite), not a Team Site — a Team Site
+        provisions a Microsoft 365 Group (mailbox, Teams team, the
+        works) as a side effect, which is exactly the kind of
+        not-described-in-the-config object this script must not
+        create. A Communication Site is a SharePoint site and nothing
+        else.
+
+        Requires an explicit -Connection (see Connect-KbPnPAdmin) —
+        this function does not connect on your behalf, so a caller
+        working through many sites reuses one admin connection rather
+        than reconnecting per site (only library operations need a
+        per-site connection — see New-KbSharePointLibrary).
+
+        -OwnerUpn is a bootstrap value only: SharePoint's tenant-level
+        site creation API requires a single user UPN as the initial
+        site collection administrator, which is in tension with this
+        project's group-only access model (CLAUDE.md rule 5). This is
+        a known, unresolved gap — see the "Site ownership" note in
+        provisioning/scripts/03-provision-sites-and-libraries.ps1's
+        docstring — not something this function papers over.
+
+        Returns a PSCustomObject: { Url; Action; SiteId; Detail } where
+        Action is one of AlreadyExists / WouldCreate / Created /
+        PermissionDenied / Failed.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][string]$OwnerUpn,
+        [Parameter(Mandatory)]$Connection,
+        [int]$TimeZoneId = 13,
+        [switch]$DryRun
+    )
+
+    try {
+        $existing = Get-PnPTenantSite -Url $Url -Connection $Connection -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{
+                Url = $Url; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+                SiteId = $null; Detail = "Lookup failed: $($_.Exception.Message)"
+            }
+        }
+        $existing = $null
+    }
+
+    if ($existing) {
+        return [PSCustomObject]@{ Url = $Url; Action = 'AlreadyExists'; SiteId = $existing.SiteId; Detail = $null }
+    }
+
+    if ($DryRun) {
+        return [PSCustomObject]@{ Url = $Url; Action = 'WouldCreate'; SiteId = $null; Detail = $null }
+    }
+
+    try {
+        New-PnPTenantSite -Title $Title -Url $Url -Owner $OwnerUpn -Type CommunicationSite -TimeZone $TimeZoneId -Wait -Connection $Connection -ErrorAction Stop | Out-Null
+        $created = Get-PnPTenantSite -Url $Url -Connection $Connection -ErrorAction Stop
+        return [PSCustomObject]@{ Url = $Url; Action = 'Created'; SiteId = $created.SiteId; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Url = $Url; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            SiteId = $null; Detail = $_.Exception.Message
+        }
+    }
 }
 
 function New-KbSharePointLibrary {
-    <# NOT IMPLEMENTED — tenant-specific. Expected to wrap PnP.PowerShell's New-PnPList + content-type association. #>
+    <#
+        Idempotent create-or-confirm for a single document library
+        within a site, mirroring New-KbEntraGroup's contract. Looks
+        the library up by internal name first (Get-PnPList).
+
+        Deliberately does NOT associate a content type. ia-config.yaml's
+        lifecycle_libraries entries do reference a content_type key,
+        but content types in this design are defined once and
+        hub-syndicated (CLAUDE.md rule 6) — no content type hub
+        provisioning exists yet anywhere in this repo. Wiring content
+        types in here, before that hub exists, would mean either
+        failing every call (the referenced content type isn't
+        available to add) or silently creating a local, non-syndicated
+        content type as a workaround — the latter is exactly the
+        drift-prone pattern rule 6 exists to prevent. Content type
+        association belongs in a later script once hub provisioning
+        exists, not bolted onto this one.
+
+        Requires an explicit -Connection scoped to the TARGET SITE
+        (see Connect-KbPnPSite), not the admin connection — library
+        operations run against a specific site's context.
+
+        Returns a PSCustomObject: { InternalName; Action; ListId; Detail }
+        where Action is one of AlreadyExists / WouldCreate / Created /
+        PermissionDenied / Failed.
+    #>
     param(
-        [Parameter(Mandatory)][string]$SiteUrl,
         [Parameter(Mandatory)][string]$InternalName,
         [Parameter(Mandatory)][string]$DisplayName,
-        [Parameter(Mandatory)][string]$ContentTypeKey
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
     )
-    throw "New-KbSharePointLibrary is a stub. Implement against PnP.PowerShell before use."
+
+    try {
+        $existing = Get-PnPList -Identity $InternalName -Connection $Connection -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{
+                InternalName = $InternalName; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+                ListId = $null; Detail = "Lookup failed: $($_.Exception.Message)"
+            }
+        }
+        $existing = $null
+    }
+
+    if ($existing) {
+        return [PSCustomObject]@{ InternalName = $InternalName; Action = 'AlreadyExists'; ListId = $existing.Id.ToString(); Detail = $null }
+    }
+
+    if ($DryRun) {
+        return [PSCustomObject]@{ InternalName = $InternalName; Action = 'WouldCreate'; ListId = $null; Detail = $null }
+    }
+
+    try {
+        $list = New-PnPList -Title $DisplayName -Url $InternalName -Template DocumentLibrary -Connection $Connection -ErrorAction Stop
+        return [PSCustomObject]@{ InternalName = $InternalName; Action = 'Created'; ListId = $list.Id.ToString(); Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            InternalName = $InternalName; Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            ListId = $null; Detail = $_.Exception.Message
+        }
+    }
 }
 
 function Register-KbKnowledgeSource {
@@ -735,9 +928,35 @@ function Test-KbLiveGroupExists {
 }
 
 function Test-KbLiveSiteExists {
-    <# NOT IMPLEMENTED — the live-tenant half of environment validation for a single resolved site ID. Expected to wrap Get-PnPTenantSite or Graph's /sites/{id}. #>
-    param([Parameter(Mandatory)][string]$SiteId)
-    throw "Test-KbLiveSiteExists is a stub. Implement against PnP.PowerShell or Microsoft.Graph.Sites before use."
+    <#
+        The live-tenant half of environment validation for a single
+        resolved site ID: does it still exist? Wraps Get-PnPTenantSite
+        -Identity (SharePoint's SiteId GUID, as recorded in
+        resolved_sites by New-KbSharePointSite/03-provision-sites-
+        and-libraries.ps1). Returns $false on a clean not-found rather
+        than propagating it — a deleted site is a checkable state, not
+        an exceptional one. Re-throws anything else, matching
+        Test-KbLiveGroupExists's contract exactly, so 06-validate-
+        environment.ps1's existing try/catch handles both uniformly.
+
+        Requires an explicit -Connection (see Connect-KbPnPAdmin) —
+        site lookups by ID are a tenant-level (admin center)
+        operation.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$SiteId,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    try {
+        Get-PnPTenantSite -Identity $SiteId -Connection $Connection -ErrorAction Stop | Out-Null
+        return $true
+    } catch {
+        if ($_.Exception.Message -match 'does not exist|Cannot find|could not be found|404') {
+            return $false
+        }
+        throw
+    }
 }
 
 Export-ModuleMember -Function `
@@ -748,13 +967,15 @@ Export-ModuleMember -Function `
     Test-KbGovernanceRules, `
     Get-KbScopePath, `
     Get-KbSitePath, `
+    ConvertTo-KbPascalCase, `
+    Get-KbLibraryInternalName, `
     Get-KbExpectedGroupNames, `
     Get-KbExpectedSitePaths, `
     Get-KbEnvironmentOverlay, `
     Save-KbEnvironmentOverlay, `
     Get-KbAbsoluteSiteUrl, `
     Test-KbEnvironmentReferences, `
-    Test-KbGraphPermissionError, `
+    Test-KbPermissionError, `
     Assert-KbGraphScopes, `
     Get-KbMembershipDiff, `
     Get-KbAdminDeclaration, `
@@ -762,6 +983,8 @@ Export-ModuleMember -Function `
     Sync-KbGroupMembers, `
     Sync-KbGroupOwners, `
     New-KbEntraGroup, `
+    Connect-KbPnPAdmin, `
+    Connect-KbPnPSite, `
     New-KbSharePointSite, `
     New-KbSharePointLibrary, `
     Register-KbKnowledgeSource, `
