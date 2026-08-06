@@ -1,0 +1,98 @@
+# SharePoint information architecture — knowledge base
+
+- **Status:** Draft
+- **Date:** 2026-08-06
+- **Companion files:** [`ia-config.yaml`](ia-config.yaml) (machine-readable source of truth), [`naming-conventions.md`](naming-conventions.md)
+
+## The two dimensions
+
+**Audience** (organisation-wide → department → team) is a **permission boundary**: it determines *who can ever possibly see a piece of content*, enforced by Entra ID security groups. Each audience scope owns its own group set and its own administrators.
+
+**Lifecycle** (approved-static → approved-dynamic → pending-approval → archive) is a **knowledge-source scoping boundary**: it determines *whether Copilot Studio is even allowed to see a piece of content*, independent of who's allowed to see it as a human.
+
+These compose, they don't nest one inside the other: "Finance's pending-approval content" and "Finance's approved-static content" share the same audience boundary (only Finance-scoped Entra groups can ever reach either) but differ in whether the agent can ground on them. That independence is why lifecycle can't be modeled as a subfolder of an audience-scoped library, or as an audience-scoped variant of a lifecycle library — each combination of (audience scope × lifecycle state) needs to be its own addressable container.
+
+## Topology
+
+**One SharePoint site per audience scope, containing four libraries — one per lifecycle state.**
+
+```
+/sites/kb-org/
+    Approved-Static/
+    Approved-Dynamic/
+    Pending-Approval/
+    Archive/
+
+/sites/kb-dept-<code>/            (× 5 departments)
+    Approved-Static/
+    Approved-Dynamic/
+    Pending-Approval/
+    Archive/
+
+/sites/kb-team-<dept>-<code>/     (× 15 teams)
+    Approved-Static/
+    Approved-Dynamic/
+    Pending-Approval/
+    Archive/
+```
+
+All sites associate to a single hub site for shared navigation/branding only — hub association carries **no permission inheritance**, so it doesn't weaken the audience boundary.
+
+## Why folders are the wrong tool for the lifecycle dimension
+
+Copilot Studio's SharePoint/OneDrive knowledge source is registered against a **URL**, and that URL's scope includes everything beneath it — a knowledge source pointed at a parent path pulls in every subpath under it, intentionally or not. That single mechanical fact rules out folders:
+
+1. **A folder has no URL of its own that isn't also a subpath of its library.** If `Approved` and `Pending` are folders inside one `Documents` library, any knowledge source registered at the library root — the natural, simplest thing to configure, and the default a future admin reaches for — pulls in both. There is no way to register "just the approved folder" that is structurally protected from someone later widening the scope to the library root; it only holds as long as every person who ever touches the Copilot Studio configuration remembers the convention and gets the exact sub-path right, forever. That's a discipline-dependent control, not a structural one.
+2. **The hard constraint — "archive must never be reachable" — cannot rely on discipline.** A library is a genuinely separate URL root: it is a *sibling* of the other libraries in the same site, not a subpath of any of them. A knowledge source scoped to `Approved-Static`'s library URL cannot pull in `Archive`'s contents, because `Archive` isn't beneath `Approved-Static` in the URL tree — it's beside it. That's a structural guarantee, not a naming convention someone has to remember. Folders inside a shared library can't offer that; libraries can.
+3. **Retention/deletion policy targets containers, not metadata.** "Delete 3 months after being placed in archive" is a policy you attach to a library (a Purview retention label, or a scheduled flow scoped to that library) cleanly. Attaching the equivalent policy to "items where a status column says Archive, somewhere inside a shared library" reintroduces exactly the metadata-driven distinction this design is required to avoid, and makes the deletion boundary only as reliable as the metadata staying in sync with reality.
+4. **Folders share their parent library's settings, versioning behavior, and content type gallery.** Anything you configure once for the library — its own content type, its own retention label, its own permission break — applies to everything inside it. A `pending-approval` document and an `approved-static` document should never be one accidental "reset to inherit permissions" click away from having the same access.
+
+**The one residual risk this design still carries:** because sibling libraries in the same site are safe from each other's URL scope, but a *site-level* knowledge source URL would still sweep in every library in that site — archive included. Library-level separation is sufficient by construction; site-level separation is not required to satisfy the "must never be reachable" constraint, but it does mean the operating rule below is load-bearing, not optional:
+
+> **Operating rule:** Copilot Studio knowledge sources are registered only at library-URL granularity, generated exclusively from `ia-config.yaml` by the provisioning script. Nobody adds a knowledge source by hand in the Copilot Studio UI, and nobody registers a site-level URL. This is a process control, not a structural one — flag it in any access review or maker-permissions audit for the Copilot Studio environment.
+
+**If you'd rather not depend on that process control at all**, the stronger (and more expensive) alternative is to give Archive its own dedicated site per scope instead of a library in the shared site — that removes the site-level-registration failure mode entirely, at the cost of roughly doubling the site count (42 instead of 21; see object counts below). This design recommends the cheaper library-based approach with the operating rule enforced, but the tradeoff is worth stating explicitly since it changes the maintainability math you asked about.
+
+## Archive specifics
+
+- **Reachability:** `agent_reachable: false` is set structurally in `ia-config.yaml` for the archive library in every scope, with no override path. The provisioning script must refuse to generate a Copilot Studio knowledge-source entry for any library where this flag is false.
+- **Deletion at 3 months:** implemented as a Microsoft Purview retention label auto-applied the moment an item lands in the Archive library, set to delete 90 days after label application. The `ArchivedDate` metadata column exists as an audit/visibility field (so a human can see at a glance when the clock started) — it is a record of the event, not the mechanism that drives deletion.
+- **Read access:** a narrow `archive_readers` group, separate from the scope's general `readers` group, since "who can see approved content" and "who can see what's about to be purged" are different populations (e.g., records/compliance staff).
+
+## Permissions model
+
+Every scope gets exactly four Entra ID security groups, mapped to SharePoint permission levels — never a direct user grant:
+
+| Role | Applies to | Typical use |
+|---|---|---|
+| `admins` | All 4 libraries, Full Control | Site owners — "each scope has its own administrators" |
+| `contributors` | Approved-Static, Approved-Dynamic, Pending-Approval — Edit | Content authors/reviewers |
+| `readers` | Approved-Static, Approved-Dynamic only — Read | General audience for this scope |
+| `archive_readers` | Archive only — Read | Narrow, separate population (records/compliance) |
+
+Note `readers` is deliberately **not** granted on Pending-Approval — unapproved content isn't broadly visible even to the same audience that can read approved content from that scope. This is lifecycle modulating audience's own groups, not a second permission boundary.
+
+## Content types and metadata — no lifecycle column, by design
+
+Two content types, defined once and syndicated from a content type hub (not redefined per site — duplicating a content type definition 21 times is exactly the kind of drift risk this design is trying to avoid elsewhere):
+
+- **KB Article** (used by Approved-Static, Approved-Dynamic, Pending-Approval): Title, Description, Content Owner, Tags, Next Review Date.
+- **KB Archived Article** (used by Archive): Title, Description, Content Owner, Tags, Original Library, Archived Date.
+
+**There is deliberately no "Lifecycle Stage" column anywhere.** The library a document physically sits in *is* its lifecycle state. Adding a parallel metadata column that says the same thing creates a second source of truth that can drift from reality (a column says "Approved" while the file is still sitting in Pending-Approval) — precisely the failure mode the URL-addressability constraint exists to prevent. `Original Library` and `Archived Date` on the archive content type are not exceptions to this: they record history for audit purposes, they don't get used to decide what the agent can see.
+
+## Object count at 5 departments / 15 teams
+
+Audience scopes = 1 org-wide + 5 departments + 15 teams = **21 scopes**.
+
+| Object type | Count per scope | Total | How it's produced |
+|---|---|---|---|
+| Sites | 1 | **21** | One per scope, generated from the `scopes` list |
+| Libraries | 4 | **84** | Fixed lifecycle template × scopes |
+| Entra security groups | 4 | **84** | Fixed role template × scopes |
+| Content type definitions | — | **2** | Defined once, hub-syndicated — not per scope |
+| Custom metadata columns | — | **6** | Defined once as site columns — not per scope |
+
+**Total provisioned objects: 189** (21 sites + 84 libraries + 84 groups), plus 8 shared definitions (2 content types + 6 columns) that exist exactly once regardless of scope count.
+
+The number that actually matters for maintainability isn't 189 — it's that **the only hand-maintained input is the 21-row `scopes` list** plus the fixed lifecycle/role templates, which are written once. Adding a 16th team is a one-line addition to `ia-config.yaml`; the provisioning script derives the 4 new libraries and 4 new groups that follow from it. If growth is expected to go materially beyond ~20–30 teams, revisit whether every team needs its own full 4-library site versus grouping smaller teams under their department scope — at that point site-count (not config complexity) becomes the real maintainability constraint.

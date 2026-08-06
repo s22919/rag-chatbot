@@ -1,0 +1,226 @@
+# Single source of truth for SharePoint knowledge-base provisioning.
+# All provisioning scripts (site creation, library creation, permission
+# assignment, Copilot Studio knowledge-source registration) must be
+# generated from this file. Nothing here should ever be hand-duplicated
+# per department or team — the `scopes` list is the only place
+# department/team-specific data lives; everything else is a fixed
+# template applied to every scope.
+#
+# See ../sharepoint-ia-design.md for rationale and
+# ../naming-conventions.md for the naming grammar this file implements.
+
+schema_version: 1
+
+naming:
+  site_url_template:
+    org: "/sites/kb-org"
+    department: "/sites/kb-dept-{code}"
+    team: "/sites/kb-team-{dept_code}-{code}"
+  library_internal_name_template: "{lifecycle_key}"        # e.g. ApprovedStatic
+  library_display_name_template: "{lifecycle_display}"     # e.g. "Approved – Static"
+  group_name_template: "grp-kb-{scope_path}-{role}"        # e.g. grp-kb-dept-fin-readers
+  hub_site: "kb-org"   # navigational association only — grants no permission inheritance
+
+# ---------------------------------------------------------------------
+# Permission roles: the four Entra ID security groups every scope gets.
+# All SharePoint access resolves to one of these groups — never to an
+# individual user.
+# ---------------------------------------------------------------------
+permission_roles:
+  admins:
+    sharepoint_permission_level: "Full Control"
+    applies_to_libraries: [approved_static, approved_dynamic, pending_approval, archive]
+    description: "Site owners for this scope. One per scope, per the 'each scope has its own administrators' constraint."
+  contributors:
+    sharepoint_permission_level: "Edit"
+    applies_to_libraries: [approved_static, approved_dynamic, pending_approval]
+    description: "Content authors/reviewers for this scope."
+  readers:
+    sharepoint_permission_level: "Read"
+    applies_to_libraries: [approved_static, approved_dynamic]
+    description: "General audience for this scope. Deliberately excludes pending_approval and archive."
+  archive_readers:
+    sharepoint_permission_level: "Read"
+    applies_to_libraries: [archive]
+    description: "Narrow, separate population (e.g. records/compliance) for archived content. Never the agent."
+
+# ---------------------------------------------------------------------
+# Metadata columns: defined once as site columns, referenced by key from
+# content_types below. No lifecycle-state column exists anywhere — the
+# library a document sits in IS its lifecycle state.
+# ---------------------------------------------------------------------
+metadata_columns:
+  - key: description
+    display_name: "Description"
+    type: Note
+  - key: content_owner
+    display_name: "Content Owner"
+    type: PersonOrGroup
+  - key: tags
+    display_name: "Tags"
+    type: ManagedMetadata
+  - key: review_date
+    display_name: "Next Review Date"
+    type: DateTime
+  - key: original_library
+    display_name: "Original Library"
+    type: Choice
+    choices: [ApprovedStatic, ApprovedDynamic, PendingApproval]
+    note: "Audit trail only — set when an item is moved into Archive. Never used to determine agent reachability."
+  - key: archived_date
+    display_name: "Archived Date"
+    type: DateTime
+    note: "Audit/visibility field. The retention label (not this column) drives the actual 90-day deletion."
+
+# ---------------------------------------------------------------------
+# Content types: defined once, hub-syndicated. Never redefine locally
+# per site.
+# ---------------------------------------------------------------------
+content_types:
+  - key: kb_article
+    display_name: "KB Article"
+    parent: Document
+    columns: [description, content_owner, tags, review_date]
+    hub_syndicated: true
+  - key: kb_archived_article
+    display_name: "KB Archived Article"
+    parent: Document
+    columns: [description, content_owner, tags, original_library, archived_date]
+    hub_syndicated: true
+
+# ---------------------------------------------------------------------
+# Lifecycle libraries: the fixed 4-library template applied to every
+# scope. This block is written once; it is NOT repeated per department
+# or team.
+# ---------------------------------------------------------------------
+lifecycle_libraries:
+  - key: approved_static
+    display_name: "Approved – Static"
+    content_type: kb_article
+    agent_reachable: true
+    retention: null
+  - key: approved_dynamic
+    display_name: "Approved – Dynamic"
+    content_type: kb_article
+    agent_reachable: true
+    retention: null
+  - key: pending_approval
+    display_name: "Pending Approval"
+    content_type: kb_article
+    agent_reachable: false
+    retention: null
+  - key: archive
+    display_name: "Archive"
+    content_type: kb_archived_article
+    agent_reachable: false   # MUST stay false in every scope. No override field exists on purpose.
+    retention:
+      mechanism: purview_retention_label
+      trigger: label_applied_on_arrival
+      delete_after_days: 90
+
+# ---------------------------------------------------------------------
+# Scopes: the ONLY hand-maintained, org-specific data in this file.
+# Replace the illustrative department/team entries below with your real
+# organisational structure. Adding a department or team is a single
+# entry here — everything else (site, 4 libraries, 4 groups) is derived.
+# ---------------------------------------------------------------------
+scopes:
+  - type: org
+    code: org
+    display_name: "Organisation-wide"
+
+  # --- Departments (placeholder codes — replace with your real 5) ---
+  - type: department
+    code: fin
+    display_name: "Finance"
+  - type: department
+    code: mkt
+    display_name: "Marketing"
+  - type: department
+    code: eng
+    display_name: "Engineering"
+  - type: department
+    code: hr
+    display_name: "Human Resources"
+  - type: department
+    code: ops
+    display_name: "Operations"
+
+  # --- Teams (placeholder codes — replace with your real 15, each
+  #     tied to a dept_code that must exist above) ---
+  - type: team
+    code: ap
+    dept_code: fin
+    display_name: "Accounts Payable"
+  - type: team
+    code: fpna
+    dept_code: fin
+    display_name: "FP&A"
+  - type: team
+    code: brand
+    dept_code: mkt
+    display_name: "Brand"
+  - type: team
+    code: demand
+    dept_code: mkt
+    display_name: "Demand Generation"
+  - type: team
+    code: plat
+    dept_code: eng
+    display_name: "Platform"
+  - type: team
+    code: appsec
+    dept_code: eng
+    display_name: "AppSec"
+  - type: team
+    code: data
+    dept_code: eng
+    display_name: "Data"
+  - type: team
+    code: talent
+    dept_code: hr
+    display_name: "Talent Acquisition"
+  - type: team
+    code: peopleops
+    dept_code: hr
+    display_name: "People Ops"
+  - type: team
+    code: facilities
+    dept_code: ops
+    display_name: "Facilities"
+  - type: team
+    code: procurement
+    dept_code: ops
+    display_name: "Procurement"
+  - type: team
+    code: logistics
+    dept_code: ops
+    display_name: "Logistics"
+  - type: team
+    code: support
+    dept_code: ops
+    display_name: "Support"
+  - type: team
+    code: qa
+    dept_code: eng
+    display_name: "QA"
+  - type: team
+    code: comms
+    dept_code: mkt
+    display_name: "Comms"
+
+# ---------------------------------------------------------------------
+# Machine-checkable governance rules. A provisioning/validation script
+# should assert these before applying anything to the tenant.
+# ---------------------------------------------------------------------
+governance_rules:
+  - id: no-individual-grants
+    statement: "No SharePoint permission may be granted directly to an individual user; only to the Entra ID security groups defined under permission_roles."
+  - id: archive-never-reachable
+    statement: "lifecycle_libraries.archive.agent_reachable must be false. No scope, no exception field, no override."
+  - id: library-scoped-registration-only
+    statement: "Copilot Studio knowledge sources are registered only at library-URL granularity, generated from this file. Never a site-level URL. Never added manually in the Copilot Studio UI."
+  - id: single-content-type-definition
+    statement: "content_types and metadata_columns are defined exactly once (hub-syndicated) and never redefined locally per site."
+  - id: every-team-has-a-department
+    statement: "Every scope with type: team must reference a dept_code that exists as a type: department scope."
