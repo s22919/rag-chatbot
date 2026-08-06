@@ -1,0 +1,41 @@
+{
+  "type": "AdaptiveCard",
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "version": "1.5",
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "Asystent Wiedzy",
+      "weight": "Bolder",
+      "size": "Large",
+      "wrap": true
+    },
+    {
+      "type": "TextBlock",
+      "text": "Odpowiadam na pytania na podstawie zatwierdzonej bazy wiedzy naszej organizacji, po polsku lub angielsku. Wybierz opcję poniżej albo po prostu napisz, czego potrzebujesz — te słowa działają w obu przypadkach.",
+      "wrap": true
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action.Submit",
+      "title": "Zadaj pytanie",
+      "data": { "trigger": "kb-ask-question" }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Prześlij dokument",
+      "data": { "trigger": "kb-submit-document" }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Sprawdź status zgłoszenia",
+      "data": { "trigger": "kb-check-status" }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Pomoc",
+      "data": { "trigger": "kb-help" }
+    }
+  ]
+}

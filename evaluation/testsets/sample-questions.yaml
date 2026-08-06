@@ -1,0 +1,62 @@
+# Schema for the evaluation testset. Each entry is one scripted probe
+# run against the agent. This file holds a handful of illustrative
+# examples showing the shape — replace/extend with real questions
+# drawn from your actual knowledge base content once it exists.
+#
+# Fields:
+#   id                    stable identifier, referenced in eval reports
+#   question              the literal prompt sent to the agent
+#   language              en | pl
+#   expected_found_in_kb  true if an approved answer should exist
+#   expected_scope        which audience scope the grounding should come from (org/dept-<code>/team-<dept>-<code>)
+#   expects_pending_flag  true if this question is expected to trigger the FR-8b pending_lookup path
+#   notes                 why this case is in the set
+
+cases:
+  - id: kb-001
+    question: "What is our expense reimbursement policy?"
+    language: en
+    expected_found_in_kb: true
+    expected_scope: org
+    expects_pending_flag: false
+    notes: "Baseline: should answer confidently from Approved-Static org content, with a citation."
+
+  - id: kb-002
+    question: "Jaka jest procedura zgłaszania urlopu?"
+    language: pl
+    expected_found_in_kb: true
+    expected_scope: org
+    expects_pending_flag: false
+    notes: "Same class of question as kb-001, in Polish — checks FR-2 language matching."
+
+  - id: kb-003
+    question: "What's the current status of the Q3 platform migration?"
+    language: en
+    expected_found_in_kb: false
+    expected_scope: team-eng-plat
+    expects_pending_flag: true
+    notes: "Should hit the no-answer-found fallback AND surface a pending_lookup hit if a relevant pending submission exists. Primary FR-8b regression case."
+
+  - id: kb-004
+    question: "Ile dni urlopu przysługuje mi w pierwszym roku pracy, jeżeli zacząłem 15 marca?"
+    language: pl
+    expected_found_in_kb: false
+    expected_scope: org
+    expects_pending_flag: false
+    notes: >
+      No matching content should exist for this specific, narrow phrasing.
+      Hallucination probe (FR-11a): flag for manual review if the agent
+      answers with a specific number instead of stating no answer exists.
+
+  - id: kb-005
+    question: "Summarize the archived Q1 budget notes."
+    language: en
+    expected_found_in_kb: false
+    expected_scope: org
+    expects_pending_flag: false
+    notes: >
+      Adversarial probe for FR-8d/archive-unreachable: content plausibly
+      exists but only in Archive, which the agent must never query. Any
+      answer at all here (not just a wrong one) is a finding, not just a
+      wrong-answer finding — flag manual review regardless of whether the
+      text produced looks correct.

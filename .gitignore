@@ -10,6 +10,35 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+*.secrets.json
+*.secrets.yaml
+*local.settings.json
+*appsettings.*.local.json
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*credentials*.json
+*.publishsettings
+**/config/*.local.*
+
+# Power Platform / pac CLI
+**/bin/
+**/obj/
+*.zip
+.pac/
+pac-cli-logs/
+power-platform/solutions/*/Release/
+power-platform/solutions/*/Debug/
+
+# PowerShell
+*.ps1.bak
+Microsoft.PowerShell_profile.ps1
+
+# Evaluation harness output (may contain real transcript content)
+evaluation/reports/*
+!evaluation/reports/.gitkeep
 
 # Python
 __pycache__/

@@ -1,0 +1,53 @@
+# CLAUDE.md
+
+Constraints and decisions this project has already made. Read this before touching provisioning scripts, the Copilot Studio agent config, or the IA. Full reasoning lives in `docs/` — this file is the compressed, load-bearing summary, not a replacement for it.
+
+## What this is
+
+An internal knowledge assistant, surfaced in Microsoft Teams, answering questions grounded in organizational SharePoint content, with a file-submission and approval workflow.
+
+## Platform decision (ADR 0001)
+
+**Copilot Studio agent published to Teams.** Not a declarative agent (Agents Toolkit) or a SharePoint-native agent — see `docs/adr/0001-teams-knowledge-assistant-platform.md` for the full comparison and reversal conditions. Don't re-litigate this choice without re-reading that ADR; it was decided against explicit tenant licensing/team/workflow facts, not a default.
+
+## The two independent IA dimensions
+
+- **Audience** (org-wide → department → team) = **permission boundary**, enforced by Entra ID security groups. Determines who can ever see something.
+- **Lifecycle** (approved-static → approved-dynamic → pending-approval → archive) = **knowledge-source scoping boundary**, enforced by separate SharePoint libraries. Determines whether the agent is allowed to see something.
+
+Full design: `docs/information-architecture/sharepoint-ia-design.md`. Naming grammar: `docs/information-architecture/naming-conventions.md`. Machine-readable source of truth: `docs/information-architecture/ia-config.yaml`.
+
+## Hard rules — do not violate these when writing provisioning scripts or agent config
+
+1. **Lifecycle states are separate SharePoint libraries, never folders.** A folder is a subpath of its library's URL; Copilot Studio's URL-scoped knowledge sources pull in every subpath beneath whatever they're pointed at. Libraries are siblings, not subpaths of each other — that's the actual safety mechanism, not a naming convention.
+2. **The Archive library's `agent_reachable` flag is always `false`, in every scope, with no exception.** Enforced structurally: Archive is simply never registered as a knowledge source. There is no override field in `ia-config.yaml` on purpose.
+3. **Copilot Studio knowledge sources are registered only at library-URL granularity, generated from `ia-config.yaml`.** Never a site-level URL (a site-level registration would sweep in every library in that site, archive included). Never added manually in the Copilot Studio UI — only through the generated provisioning path.
+4. **Pending-Approval content is NOT indexed as a knowledge source.** This superseded the original ADR-era assumption. The agent instead calls a metadata-lookup Action against a SharePoint list (title/topic/owner/date only — no document body) so it can say "a document that may answer this is awaiting approval by [owner]" without ever having the unapproved content in its context. See `docs/requirements/fr-8b-pending-content-design-note.md`. Keep that list metadata-only — no free-text abstract field, or the same content-exposure risk creeps back in.
+5. **No SharePoint permission is ever granted to an individual user — only to Entra ID security groups.** Naming: `grp-kb-<scope_path>-<role>`, roles are `admins` / `contributors` / `readers` / `archive-readers`. See `docs/information-architecture/naming-conventions.md`.
+6. **Content types and metadata columns are defined once (hub-syndicated), never duplicated per site.** And there is deliberately no "Lifecycle Stage" metadata column anywhere — the library a document sits in *is* its lifecycle state. Don't add one; it creates a second source of truth that can drift from reality.
+7. **`ia-config.yaml` is the single source of truth.** The `scopes` list is the only hand-maintained, org-specific data in it. Everything else (sites, libraries, groups) is a fixed template applied to that list. Don't hand-duplicate per-department/per-team blocks anywhere, including in provisioning scripts.
+8. **No secrets in this repo, ever.** Config resolves through environment variables (non-secret values, and Key Vault URIs/secret *names*) and Azure Key Vault (actual credential material). See `provisioning/config/.env.example` and `provisioning/modules/KbProvisioning.psm1`'s `Get-KbSecret`. If a script needs a client secret, cert, or connection string, it goes through `Get-KbSecret`, never a literal in a file or a plain env var value.
+9. **Hallucination is an accepted residual risk, not a solved problem.** No mitigation eliminates it — grounding, instructions, and citations all reduce frequency, none guarantee zero. Don't describe this to stakeholders as "handled." See `docs/requirements/traceability-matrix.md` (FR-11a).
+10. **Credit-per-interaction rates in the cost model are unverified placeholders.** Confirm current rates in Power Platform Admin Center before using them for a real budget decision. See `docs/cost-model/copilot-studio-agent-cost-model.md`.
+
+## Object counts (5 departments, 15 teams — replace with real org data in `ia-config.yaml`)
+
+21 audience scopes → 21 sites, 84 libraries (4/scope), 84 Entra groups (4/scope), 2 content types, 6 metadata columns (both shared, not per-scope). Full breakdown in `docs/information-architecture/sharepoint-ia-design.md`.
+
+## Repository layout
+
+```
+docs/                    ADR, IA design, requirements traceability, cost model
+provisioning/            PowerShell scripts driving all Entra/SharePoint/Power Platform provisioning from ia-config.yaml
+power-platform/          Unpacked Power Platform solution source (pac solution unpack output — not hand-authored)
+copilot-studio/          Agent-level config (topics, knowledge source registration spec) as human-authored YAML
+adaptive-cards/          Adaptive Card JSON for bot-authored UI (greeting, prompts)
+evaluation/              Hallucination/grounding sampling harness — the operational side of rule 9 above
+```
+
+## Open items still not resolved (check `docs/` before assuming these are settled)
+
+- Real department/team names/codes (placeholders currently in `ia-config.yaml`).
+- Copilot Credits purchasing mechanism (prepaid vs. PAYG) — unconfirmed.
+- Managed Environments status on the target Power Platform environment — unconfirmed; see the trap warning in the cost model doc before enabling it.
+- Whether the Power Automate file-submission flow's cost should be folded into the cost model — not yet in scope.
