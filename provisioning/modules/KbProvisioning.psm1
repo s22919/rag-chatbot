@@ -160,6 +160,22 @@ function Test-KbGovernanceRules {
         }
     }
 
+    # file-type-allowlist-non-empty
+    $exts = @($Config.file_type_policy.allowed_extensions)
+    if ($exts.Count -eq 0) {
+        $failures += "file_type_policy.allowed_extensions must not be empty."
+    } else {
+        foreach ($ext in $exts) {
+            if ($ext -cne $ext.ToLowerInvariant()) {
+                $failures += "file_type_policy.allowed_extensions entry '$ext' must be lowercase."
+            }
+        }
+        $dupeExt = $exts | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }
+        foreach ($dupe in $dupeExt) {
+            $failures += "file_type_policy.allowed_extensions entry '$dupe' is listed more than once."
+        }
+    }
+
     return $failures
 }
 
@@ -1840,6 +1856,172 @@ function Get-KbLibraryRetentionLabelStatus {
     }
 }
 
+function ConvertFrom-KbHexSignature {
+    <# Converts a hex string like "504B0304" to a byte[] -- shared by the magic-byte checks and their tests. #>
+    param([Parameter(Mandatory)][string]$Hex)
+    $bytes = New-Object byte[] ($Hex.Length / 2)
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        $bytes[$i] = [Convert]::ToByte($Hex.Substring($i * 2, 2), 16)
+    }
+    return $bytes
+}
+
+function Test-KbFileExtensionAllowed {
+    <#
+        Pure function: does a file name's extension appear in
+        ia-config.yaml's file_type_policy.allowed_extensions? Case-
+        insensitive, compares against the extension only (text after
+        the last '.'), so "Notes.TXT" and "notes.txt" both pass and
+        "notes.txt.exe" correctly fails (its extension is "exe", not
+        "txt.exe" or "txt"). A file with no extension at all is never
+        allowed -- there is no "no extension" entry in the allow-list.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$FileName,
+        [Parameter(Mandatory)]$Config
+    )
+    $lastDot = $FileName.LastIndexOf('.')
+    if ($lastDot -lt 0 -or $lastDot -eq $FileName.Length - 1) {
+        return $false
+    }
+    $ext = $FileName.Substring($lastDot + 1).ToLowerInvariant()
+    return @($Config.file_type_policy.allowed_extensions) -contains $ext
+}
+
+function Get-KbFileSignatureMatch {
+    <#
+        Pure function: checks the leading bytes of a file against
+        ia-config.yaml's file_type_policy.magic_byte_denylist. Returns
+        the FIRST matching denylist entry ({Label; SignatureHex}), or
+        $null if none match.
+
+        This is a DENYLIST of known binary container signatures, not
+        an allowlist of "safe" content -- a $null result means "not a
+        recognized binary container," not "confirmed well-formed plain
+        text." See docs/requirements/file-type-restriction-design-
+        note.md for what that gap means in practice.
+    #>
+    param(
+        [Parameter(Mandatory)][byte[]]$Bytes,
+        [Parameter(Mandatory)]$Config
+    )
+    foreach ($entry in @($Config.file_type_policy.magic_byte_denylist)) {
+        $sig = ConvertFrom-KbHexSignature -Hex $entry.signature_hex
+        if ($Bytes.Length -lt $sig.Length) { continue }
+        $isMatch = $true
+        for ($i = 0; $i -lt $sig.Length; $i++) {
+            if ($Bytes[$i] -ne $sig[$i]) { $isMatch = $false; break }
+        }
+        if ($isMatch) {
+            return [PSCustomObject]@{ Label = $entry.label; SignatureHex = $entry.signature_hex }
+        }
+    }
+    return $null
+}
+
+function Test-KbFileConformant {
+    <#
+        Combines the extension check and the magic-byte check into a
+        single pass/fail verdict for one file, with a human-readable
+        reason for every failure found -- a file can fail both at once
+        (e.g. a .docx renamed to .txt still trips the ZIP signature).
+        $Bytes is optional and caller-supplied (pass @() to skip
+        signature sniffing, e.g. when only a file name is known) --
+        this function has no PnP dependency of its own and is fully
+        unit-testable.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$FileName,
+        [byte[]]$Bytes = @(),
+        [Parameter(Mandatory)]$Config
+    )
+    $reasons = @()
+    if (-not (Test-KbFileExtensionAllowed -FileName $FileName -Config $Config)) {
+        $reasons += "extension not in allowed list [$($Config.file_type_policy.allowed_extensions -join ', ')]"
+    }
+    if ($Bytes.Count -gt 0) {
+        $sigMatch = Get-KbFileSignatureMatch -Bytes $Bytes -Config $Config
+        if ($sigMatch) {
+            $reasons += "leading bytes match a denylisted binary signature: $($sigMatch.Label)"
+        }
+    }
+    return [PSCustomObject]@{ FileName = $FileName; IsConformant = ($reasons.Count -eq 0); Reasons = $reasons }
+}
+
+function Get-KbLibraryFileTypeFindings {
+    <#
+        Read-only sweep of a single library's CURRENT items against
+        file_type_policy: lists every file, reads its leading bytes,
+        and returns a Test-KbFileConformant verdict per file.
+
+        DETECTIVE, not preventive -- SharePoint Online has no native
+        setting that stops a non-conforming file from landing in a
+        library in the first place (see 14-verify-library-file-
+        types.ps1's docstring). This function is what a periodic sweep
+        calls to find files that already got in.
+
+        Reads each file's full content via Get-PnPFile, then only
+        inspects the first 16 bytes -- PnP.PowerShell has no ranged/
+        partial-download cmdlet, so this is a real performance cost on
+        a library with many large files, not just a style choice.
+        Unverified against a real tenant, same posture as this repo's
+        other PnP-calling glue -- see Get-KbClaimsLoginName's docstring
+        for what "unverified" means here.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)]$Connection,
+        [Parameter(Mandatory)]$Config
+    )
+
+    $findings = @()
+    $items = Get-PnPListItem -List $InternalName -PageSize 500 -Connection $Connection -ErrorAction Stop |
+        Where-Object { $_.FileSystemObjectType -eq 'File' }
+
+    foreach ($item in $items) {
+        $fileRef = $item.FieldValues['FileRef']
+        $fileLeafRef = $item.FieldValues['FileLeafRef']
+        try {
+            $stream = Get-PnPFile -Url $fileRef -AsMemoryStream -Connection $Connection -ErrorAction Stop
+            $readLength = [Math]::Min(16, $stream.Length)
+            $bytes = New-Object byte[] $readLength
+            if ($readLength -gt 0) { [void]$stream.Read($bytes, 0, $readLength) }
+        } catch {
+            $findings += [PSCustomObject]@{ FileRef = $fileRef; FileName = $fileLeafRef; IsConformant = $false; Reasons = @("could not read file content to sniff: $($_.Exception.Message)") }
+            continue
+        }
+        $verdict = Test-KbFileConformant -FileName $fileLeafRef -Bytes $bytes -Config $Config
+        $findings += [PSCustomObject]@{ FileRef = $fileRef; FileName = $fileLeafRef; IsConformant = $verdict.IsConformant; Reasons = $verdict.Reasons }
+    }
+    return $findings
+}
+
+function Move-KbFileToQuarantine {
+    <#
+        Moves a single non-conformant file into a "_Rejected" subfolder
+        within the SAME library, creating that folder if it doesn't
+        exist yet. Deliberately a MOVE, not a delete -- reversible, and
+        leaves a visible trail for a human to review, matching this
+        repo's existing posture on destructive findings (compare
+        11-assign-library-permissions.ps1's UnexpectedIndividuals
+        handling: report, don't auto-remove). Only called by
+        14-verify-library-file-types.ps1 when -Quarantine is explicitly
+        passed; the script's default is report-only.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$FileRef,
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)]$Connection,
+        [string]$QuarantineFolderName = '_Rejected'
+    )
+
+    $fileName = Split-Path -Path $FileRef -Leaf
+    Resolve-PnPFolder -SiteRelativePath "$InternalName/$QuarantineFolderName" -Connection $Connection -ErrorAction Stop | Out-Null
+    $destination = "$InternalName/$QuarantineFolderName/$fileName"
+    Move-PnPFile -SourceUrl $FileRef -TargetUrl $destination -Connection $Connection -Force -ErrorAction Stop
+    return [PSCustomObject]@{ FileRef = $FileRef; QuarantinedTo = $destination }
+}
+
 function Register-KbKnowledgeSource {
     <#
         NOT IMPLEMENTED — deliberately. As of writing there isn't a
@@ -1971,4 +2153,10 @@ Export-ModuleMember -Function `
     Get-KbLibraryRetentionLabelStatus, `
     Register-KbKnowledgeSource, `
     Test-KbLiveGroupExists, `
-    Test-KbLiveSiteExists
+    Test-KbLiveSiteExists, `
+    ConvertFrom-KbHexSignature, `
+    Test-KbFileExtensionAllowed, `
+    Get-KbFileSignatureMatch, `
+    Test-KbFileConformant, `
+    Get-KbLibraryFileTypeFindings, `
+    Move-KbFileToQuarantine

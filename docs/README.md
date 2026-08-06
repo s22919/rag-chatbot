@@ -11,4 +11,5 @@ Read [`../CLAUDE.md`](../CLAUDE.md) first — it's the compressed summary of eve
 | [`information-architecture/ia-config.yaml`](information-architecture/ia-config.yaml) | Machine-readable source of truth all provisioning generates from |
 | [`requirements/traceability-matrix.md`](requirements/traceability-matrix.md) | Every functional requirement mapped to the M365 feature implementing it, with an honest gap analysis for the four that aren't natively supported |
 | [`requirements/fr-8b-pending-content-design-note.md`](requirements/fr-8b-pending-content-design-note.md) | Why pending-approval content is surfaced via a metadata-lookup tool, not indexed for retrieval |
+| [`requirements/file-type-restriction-design-note.md`](requirements/file-type-restriction-design-note.md) | The concrete text-format allow-list, why `.docx` doesn't qualify, and why the library-level restriction is a detective sweep, not a preventive gate |
 | [`cost-model/copilot-studio-agent-cost-model.md`](cost-model/copilot-studio-agent-cost-model.md) | Monthly cost at 50/200/500 users, both billing paths, and the Managed Environments licensing trap |

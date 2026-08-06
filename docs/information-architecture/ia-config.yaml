@@ -182,6 +182,47 @@ lifecycle_libraries:
       delete_after_days: 90
 
 # ---------------------------------------------------------------------
+# File type policy: what "text format" concretely means for anything
+# landing in a lifecycle library, from ANY path in (chat upload, direct
+# SharePoint upload, PnP/Graph script, Power Automate flow). Single
+# definition, consumed by both FR-10's chat-upload check (see
+# docs/requirements/traceability-matrix.md) and
+# provisioning/scripts/14-verify-library-file-types.ps1's library-level
+# sweep, so the two layers can't quietly define "text" differently.
+#
+# Extension allow-list is deliberately short. A format only belongs
+# here if the ENTIRE byte stream is human-readable text in a known
+# encoding, with no binary container and no embedded-object capability
+# — not "mostly text" or "text-based." See
+# docs/requirements/file-type-restriction-design-note.md for the full
+# reasoning, including why .docx/.xlsx/.pptx do NOT qualify (they're
+# ZIP binary containers, not text, regardless of the XML text inside
+# them) and why .rtf is excluded despite being an ASCII format (its
+# \object control word can carry an embedded OLE payload).
+#
+# magic_byte_denylist is a content-sniffing complement to the extension
+# check, not a replacement for it — it catches a binary file renamed to
+# an allowed extension, which an extension-only check cannot. It is a
+# denylist of known container signatures, not an exhaustive allowlist
+# of "safe" byte patterns; a file can still pass magic-byte sniffing
+# and be something other than well-formed plain text (see the design
+# note's "what this does not cover" section).
+# ---------------------------------------------------------------------
+file_type_policy:
+  allowed_extensions: [txt, md, csv]
+  magic_byte_denylist:
+    - label: "ZIP / OOXML container (docx, xlsx, pptx, zip)"
+      signature_hex: "504B0304"
+    - label: "Windows/DOS executable (exe, dll)"
+      signature_hex: "4D5A"
+    - label: "PDF"
+      signature_hex: "255044462D"
+    - label: "Legacy OLE compound document (doc, xls, ppt, msi)"
+      signature_hex: "D0CF11E0A1B11AE1"
+    - label: "RTF"
+      signature_hex: "7B5C72746631"
+
+# ---------------------------------------------------------------------
 # Scopes: the ONLY hand-maintained, org-specific data in this file.
 # Replace the illustrative department/team entries below with your real
 # organisational structure. Adding a department or team is a single
@@ -287,3 +328,5 @@ governance_rules:
     statement: "content_types and metadata_columns are defined exactly once (hub-syndicated) and never redefined locally per site."
   - id: every-team-has-a-department
     statement: "Every scope with type: team must reference a dept_code that exists as a type: department scope."
+  - id: file-type-allowlist-non-empty
+    statement: "file_type_policy.allowed_extensions must be non-empty, lowercase, and contain no duplicates — it is the single source of truth for both the chat-upload check (FR-10) and 14-verify-library-file-types.ps1's library-level sweep."
