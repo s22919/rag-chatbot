@@ -1,6 +1,6 @@
 # ADR 0002: Archive deletion mechanism (3-month retention)
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-08-06
 - **Deciders:** [fill in — records management/compliance owner, Purview admin]
 

@@ -1,6 +1,6 @@
 # ADR 0001: Platform choice for the M365/Teams internal knowledge assistant
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-08-06
 - **Deciders:** [fill in — architecture/platform owner, Power Platform/Teams admin]
 
