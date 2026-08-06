@@ -30,6 +30,7 @@ Full design: `docs/information-architecture/sharepoint-ia-design.md`. Naming gra
 9. **Hallucination is an accepted residual risk, not a solved problem.** No mitigation eliminates it — grounding, instructions, and citations all reduce frequency, none guarantee zero. Don't describe this to stakeholders as "handled." See `docs/requirements/traceability-matrix.md` (FR-11a).
 10. **Credit-per-interaction rates in the cost model are unverified placeholders.** Confirm current rates in Power Platform Admin Center before using them for a real budget decision. See `docs/cost-model/copilot-studio-agent-cost-model.md`.
 11. **`ia-config.yaml` never contains environment-specific values** (tenant hostname, Power Platform environment ID, object IDs). Those live in `provisioning/environments/{dev,test,prod}.yaml`, which every provisioning script takes as a required `-Environment` parameter. Entra group / SharePoint site object IDs in an overlay are a *generated cache*, not hand-typed — `provisioning/scripts/06-validate-environment.ps1` fails loudly if anything `ia-config.yaml` expects has no resolved ID for that environment. See `provisioning/environments/README.md`.
+12. **Each scope's `administrator` group controls its `consumer` group's membership, by being made owners of it — not by any special Entra relationship between the two groups.** The same declared set of people are simultaneously: members of `administrator` (approval-workflow access) and owners of `consumer` (self-service membership management via My Groups). Both are driven from one declarative list per environment (`provisioning/environments/<env>-admins.yaml`) and kept in sync by `provisioning/scripts/07-assign-scope-admins.ps1` — a *full* reconciliation, not additive; removing a UPN revokes access on the next run. Never remove a group's last owner (Entra forbids it and `Sync-KbGroupOwners` won't try) — a zero-admin scope is a flagged governance gap, not a silently-accepted empty state. `provisioning/scripts/08-report-admin-access.ps1` is the periodic access-review artifact (GDPR Article 5(2) accountability) verifying this invariant hasn't drifted — see `compliance/access-reviews/README.md`.
 
 ## Object counts (5 departments, 15 teams — replace with real org data in `ia-config.yaml`)
 
@@ -39,11 +40,12 @@ Full design: `docs/information-architecture/sharepoint-ia-design.md`. Naming gra
 
 ```
 docs/                    ADR, IA design, requirements traceability, cost model
-provisioning/            PowerShell scripts driving all Entra/SharePoint/Power Platform provisioning from ia-config.yaml + per-environment overlays (environments/{dev,test,prod}.yaml)
+provisioning/            PowerShell scripts driving all Entra/SharePoint/Power Platform provisioning from ia-config.yaml + per-environment overlays (environments/{dev,test,prod}.yaml, {dev,test,prod}-admins.yaml)
 power-platform/          Unpacked Power Platform solution source (pac solution unpack output — not hand-authored)
 copilot-studio/          Agent-level config (topics, knowledge source registration spec) as human-authored YAML
 adaptive-cards/          Adaptive Card JSON for bot-authored UI (greeting, prompts)
 evaluation/              Hallucination/grounding sampling harness — the operational side of rule 9 above
+compliance/              Access-review reports (GDPR accountability artifacts) — see rule 12
 ```
 
 ## Open items still not resolved (check `docs/` before assuming these are settled)

@@ -1,0 +1,31 @@
+# Declarative admin list for "prod". See dev-admins.yaml for the full
+# field-by-field explanation. This file is the actual governance
+# record for production access — treat changes to it with the same PR
+# scrutiny as any other access-control change, since
+# 07-assign-scope-admins.ps1 will remove access from anyone taken out
+# of it.
+
+environment: prod
+
+scope_admins:
+  org: []
+  dept-fin: []
+  dept-mkt: []
+  dept-eng: []
+  dept-hr: []
+  dept-ops: []
+  team-fin-ap: []
+  team-fin-fpna: []
+  team-mkt-brand: []
+  team-mkt-demand: []
+  team-eng-plat: []
+  team-eng-appsec: []
+  team-eng-data: []
+  team-hr-talent: []
+  team-hr-peopleops: []
+  team-ops-facilities: []
+  team-ops-procurement: []
+  team-ops-logistics: []
+  team-ops-support: []
+  team-eng-qa: []
+  team-mkt-comms: []

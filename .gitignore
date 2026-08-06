@@ -40,6 +40,12 @@ Microsoft.PowerShell_profile.ps1
 evaluation/reports/*
 !evaluation/reports/.gitkeep
 
+# Access review reports (contain real UPNs) — see compliance/access-reviews/README.md
+# for the git-vs-restricted-store decision this default reflects.
+compliance/access-reviews/*
+!compliance/access-reviews/.gitkeep
+!compliance/access-reviews/README.md
+
 # Python
 __pycache__/
 *.pyc

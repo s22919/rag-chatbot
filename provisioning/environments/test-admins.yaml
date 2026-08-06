@@ -1,0 +1,29 @@
+# Declarative admin list for "test". See dev-admins.yaml for the full
+# field-by-field explanation — this file has the identical shape, just
+# a different environment's people (likely a smaller pilot group than
+# prod, and not necessarily the same individuals as dev).
+
+environment: test
+
+scope_admins:
+  org: []
+  dept-fin: []
+  dept-mkt: []
+  dept-eng: []
+  dept-hr: []
+  dept-ops: []
+  team-fin-ap: []
+  team-fin-fpna: []
+  team-mkt-brand: []
+  team-mkt-demand: []
+  team-eng-plat: []
+  team-eng-appsec: []
+  team-eng-data: []
+  team-hr-talent: []
+  team-hr-peopleops: []
+  team-ops-facilities: []
+  team-ops-procurement: []
+  team-ops-logistics: []
+  team-ops-support: []
+  team-eng-qa: []
+  team-mkt-comms: []

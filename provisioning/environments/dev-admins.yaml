@@ -1,0 +1,49 @@
+# Declarative admin list for "dev" — the SOLE input to
+# provisioning/scripts/07-assign-scope-admins.ps1. This is a full
+# reconciliation source, not additive: removing a UPN from a scope's
+# list and re-running the script removes that person's access, it
+# doesn't just stop granting new access.
+#
+# Per scope, the declared people become:
+#   - members of that scope's administrator group (approval workflow,
+#     general admin access)
+#   - owners of that scope's consumer group (so they can self-service
+#     manage its membership via Entra's My Groups)
+# See provisioning/environments/README.md and CLAUDE.md rule 12.
+#
+# Keys are scope paths (matching Get-KbScopePath / the group-naming
+# convention) — this file's key set should exactly match ia-config.yaml's
+# scopes list. 07-assign-scope-admins.ps1 does not validate that for
+# you beyond looking up each scope in turn, so keep it in sync by hand
+# when scopes.yaml's scopes change.
+#
+# Every list below is empty — this is placeholder scaffolding. A scope
+# left empty is a real governance gap (nobody can approve content or
+# manage that scope's consumer group) and gets flagged by both
+# 07-assign-scope-admins.ps1 and 08-report-admin-access.ps1 until
+# filled in.
+
+environment: dev
+
+scope_admins:
+  org: []
+  dept-fin: []
+  dept-mkt: []
+  dept-eng: []
+  dept-hr: []
+  dept-ops: []
+  team-fin-ap: []
+  team-fin-fpna: []
+  team-mkt-brand: []
+  team-mkt-demand: []
+  team-eng-plat: []
+  team-eng-appsec: []
+  team-eng-data: []
+  team-hr-talent: []
+  team-hr-peopleops: []
+  team-ops-facilities: []
+  team-ops-procurement: []
+  team-ops-logistics: []
+  team-ops-support: []
+  team-eng-qa: []
+  team-mkt-comms: []

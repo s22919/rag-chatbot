@@ -15,7 +15,7 @@
     recreated, and make zero write calls.
 
     Fails loudly, before any write, if the current Graph session lacks
-    the required scope — see Test-KbGraphWriteScope. If a permission
+    the required scope — see Assert-KbGraphScopes. If a permission
     error is still hit mid-run (e.g. a tenant-level restriction beyond
     what the token's scopes show), the run aborts on the FIRST such
     error instead of ploughing through the remaining ~40 groups
@@ -68,7 +68,8 @@ if ($configFailures.Count -gt 0) {
 
 # --- Pre-flight: fail loudly on insufficient permissions BEFORE any writes. ---
 try {
-    Test-KbGraphWriteScope -DryRun:$DryRun
+    $requiredScopes = if ($DryRun) { @('Group.Read.All', 'Group.ReadWrite.All') } else { @('Group.ReadWrite.All') }
+    Assert-KbGraphScopes -AnyOf $requiredScopes -Purpose 'creating Entra groups'
 } catch {
     Write-Host "PERMISSION PREFLIGHT FAILED: $($_.Exception.Message)" -ForegroundColor Red
     exit 2

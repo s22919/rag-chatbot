@@ -371,13 +371,14 @@ function Test-KbGraphPermissionError {
     return $false
 }
 
-function Test-KbGraphWriteScope {
+function Assert-KbGraphScopes {
     <#
-        Pre-flight permission check — run this BEFORE any New-MgGroup
-        calls so a missing scope fails loudly and immediately, instead
-        of silently partially-provisioning some groups and failing
-        confusingly on a later one. Throws (doesn't return $false) so
-        callers fail closed by default.
+        Pre-flight permission check — run this BEFORE any write call
+        (or before a read that would be misleading without the right
+        scope) so a missing scope fails loudly and immediately,
+        instead of silently partially-applying and failing confusingly
+        partway through. Throws (doesn't return $false) so callers
+        fail closed by default.
 
         Checks the CURRENT session's granted scopes (Get-MgContext),
         which is a necessary but not sufficient condition — a tenant
@@ -385,24 +386,202 @@ function Test-KbGraphWriteScope {
         access, directory-level restrictions) even with the right
         scope consented. This catches the common case (wrong/missing
         consent) cheaply and early; it is not a substitute for the
-        per-call PermissionDenied handling in New-KbEntraGroup, which
-        is the backstop for everything this check can't see.
+        per-call PermissionDenied handling in New-KbEntraGroup /
+        Sync-KbGroupMembers / Sync-KbGroupOwners, which is the backstop
+        for everything this check can't see.
+
+        Call once per distinct capability needed (e.g. once for
+        group read/write, once for user lookup) with the set of
+        scopes that would each individually satisfy that capability —
+        simpler to reason about and test than one call expressing
+        "(A or B) and (C or D)".
     #>
-    param([switch]$DryRun)
+    param(
+        [Parameter(Mandatory)][string[]]$AnyOf,
+        [Parameter(Mandatory)][string]$Purpose
+    )
 
     $context = Get-MgContext
     if (-not $context) {
         throw "No active Microsoft Graph session. Run Connect-MgGraph (see provisioning/scripts/00-connect.ps1) before running this script."
     }
 
-    $requiredScopes = if ($DryRun) { @('Group.Read.All', 'Group.ReadWrite.All') } else { @('Group.ReadWrite.All') }
     $granted = @($context.Scopes)
-    $hasRequired = @($requiredScopes | Where-Object { $granted -contains $_ }).Count -gt 0
+    $hasRequired = @($AnyOf | Where-Object { $granted -contains $_ }).Count -gt 0
 
     if (-not $hasRequired) {
-        $need = if ($DryRun) { 'Group.Read.All (or Group.ReadWrite.All)' } else { 'Group.ReadWrite.All' }
-        throw "Insufficient Microsoft Graph permissions: this session holds [$($granted -join ', ')], but $need is required. Reconnect with the right scope (or have an admin consent to it) before running this script."
+        throw "Insufficient Microsoft Graph permissions for $Purpose`: this session holds [$($granted -join ', ')], but one of [$($AnyOf -join ', ')] is required. Reconnect with the right scope (or have an admin consent to it) before running this script."
     }
+}
+
+function Get-KbMembershipDiff {
+    <#
+        Pure set-diff between current and desired membership/ownership
+        — no Graph calls, so it's trivially unit-testable on its own.
+        Both parameters are arrays of comparable identifiers (Entra
+        object IDs in practice) using the same identifier space.
+    #>
+    param(
+        [string[]]$Current = @(),
+        [string[]]$Desired = @()
+    )
+    $toAdd = @($Desired | Where-Object { $Current -notcontains $_ })
+    $toRemove = @($Current | Where-Object { $Desired -notcontains $_ })
+    return [PSCustomObject]@{ ToAdd = $toAdd; ToRemove = $toRemove }
+}
+
+function Get-KbAdminDeclaration {
+    <#
+        Loads the declarative admin list for an environment
+        (provisioning/environments/<Environment>-admins.yaml) — the
+        sole input to Assign-KbScopeAdmins / 07-assign-scope-
+        admins.ps1. Keys are scope paths (Get-KbScopePath output);
+        values are lists of UPNs. Full reconciliation source, not
+        additive — see the file's own header comment.
+    #>
+    param(
+        [Parameter(Mandatory)][ValidateSet('dev', 'test', 'prod')][string]$Environment
+    )
+
+    if (-not (Get-Module -ListAvailable -Name powershell-yaml)) {
+        throw "powershell-yaml module not installed. Run: Install-Module powershell-yaml -Scope CurrentUser"
+    }
+    Import-Module powershell-yaml -ErrorAction Stop
+
+    $path = Join-Path $PSScriptRoot '..' 'environments' "$Environment-admins.yaml"
+    if (-not (Test-Path $path)) {
+        throw "No admin declaration found for '$Environment' at $path"
+    }
+
+    $decl = ConvertFrom-Yaml (Get-Content -Path $path -Raw)
+    if ($decl.environment -ne $Environment) {
+        throw "Admin declaration $path declares environment '$($decl.environment)', expected '$Environment' — filename/content mismatch."
+    }
+    if (-not $decl.scope_admins) { $decl.scope_admins = @{} }
+    return $decl
+}
+
+function Resolve-KbUserId {
+    <#
+        Resolves a UPN to its Entra object ID. Throws on a not-found
+        rather than returning $null — an unresolvable UPN in a
+        declarative admin list is a data-entry error worth failing
+        loudly on, not silently dropping (silently dropping it would
+        mean someone believes they granted access that never actually
+        applied).
+    #>
+    param([Parameter(Mandatory)][string]$UserPrincipalName)
+
+    try {
+        $user = Get-MgUser -UserId $UserPrincipalName -ErrorAction Stop
+        return $user.Id
+    } catch {
+        throw "Could not resolve user '$UserPrincipalName': $($_.Exception.Message)"
+    }
+}
+
+function Sync-KbGroupMembers {
+    <#
+        Reconciles a group's membership to exactly $DesiredUserIds
+        (Entra object IDs) — idempotent: a second call with the same
+        desired set makes zero write calls. Unlike ownership, Entra
+        allows a group to have zero members, so no special-casing is
+        needed for an empty desired set here (contrast Sync-
+        KbGroupOwners).
+
+        Never throws for a single user's add/remove failure — returns
+        it in Errors instead, so one bad ID doesn't abort
+        reconciliation for the rest of the group. The exact *ByRef
+        cmdlet parameter shape (New-MgGroupMemberByRef /
+        Remove-MgGroupMemberByRef) has varied across Microsoft.Graph
+        SDK versions; verify against yours before trusting this
+        against a real tenant — same caveat as everywhere else this
+        repo calls Graph directly.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$GroupId,
+        [Parameter(Mandatory)][string[]]$DesiredUserIds,
+        [switch]$DryRun
+    )
+
+    $current = @(Get-MgGroupMember -GroupId $GroupId -All -ErrorAction Stop | ForEach-Object { $_.Id })
+    $diff = Get-KbMembershipDiff -Current $current -Desired $DesiredUserIds
+
+    $errors = @()
+    if (-not $DryRun) {
+        foreach ($userId in $diff.ToAdd) {
+            try {
+                New-MgGroupMemberByRef -GroupId $GroupId -BodyParameter @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$userId" } -ErrorAction Stop
+            } catch {
+                $errors += "Add member $userId to $GroupId failed: $($_.Exception.Message)"
+            }
+        }
+        foreach ($userId in $diff.ToRemove) {
+            try {
+                Remove-MgGroupMemberByRef -GroupId $GroupId -DirectoryObjectId $userId -ErrorAction Stop
+            } catch {
+                $errors += "Remove member $userId from $GroupId failed: $($_.Exception.Message)"
+            }
+        }
+    }
+
+    return [PSCustomObject]@{ ToAdd = $diff.ToAdd; ToRemove = $diff.ToRemove; Errors = $errors }
+}
+
+function Sync-KbGroupOwners {
+    <#
+        Same reconciliation shape as Sync-KbGroupMembers, but for
+        ownership, with one deliberate difference: Entra refuses to
+        remove a group's last owner, and this function won't try. If
+        removing everyone in the computed ToRemove set would leave
+        zero owners (only possible when no new owners are being added
+        in the same call), the removal phase is skipped entirely —
+        existing owners are left in place — and a human-readable
+        Warning explains why. Adds always happen before removals, so a
+        call that both adds and removes never passes through a
+        zero-owner instant.
+
+        This matters most for a scope with no declared admins yet
+        (desired = empty list), but the guard is general — it
+        protects any caller, not just 07-assign-scope-admins.ps1's
+        specific flow.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$GroupId,
+        [Parameter(Mandatory)][string[]]$DesiredUserIds,
+        [switch]$DryRun
+    )
+
+    $current = @(Get-MgGroupOwner -GroupId $GroupId -All -ErrorAction Stop | ForEach-Object { $_.Id })
+    $diff = Get-KbMembershipDiff -Current $current -Desired $DesiredUserIds
+
+    $toRemove = $diff.ToRemove
+    $warning = $null
+    $wouldRemain = @($current | Where-Object { $toRemove -notcontains $_ })
+    if ($toRemove.Count -gt 0 -and $wouldRemain.Count -eq 0 -and $diff.ToAdd.Count -eq 0) {
+        $warning = "Skipped owner removal: would leave zero owners, which Entra doesn't allow. Add at least one desired owner before the existing ones can be removed."
+        $toRemove = @()
+    }
+
+    $errors = @()
+    if (-not $DryRun) {
+        foreach ($userId in $diff.ToAdd) {
+            try {
+                New-MgGroupOwnerByRef -GroupId $GroupId -BodyParameter @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$userId" } -ErrorAction Stop
+            } catch {
+                $errors += "Add owner $userId to $GroupId failed: $($_.Exception.Message)"
+            }
+        }
+        foreach ($userId in $toRemove) {
+            try {
+                Remove-MgGroupOwnerByRef -GroupId $GroupId -DirectoryObjectId $userId -ErrorAction Stop
+            } catch {
+                $errors += "Remove owner $userId from $GroupId failed: $($_.Exception.Message)"
+            }
+        }
+    }
+
+    return [PSCustomObject]@{ ToAdd = $diff.ToAdd; ToRemove = $toRemove; Errors = $errors; Warning = $warning }
 }
 
 function New-KbEntraGroup {
@@ -422,7 +601,7 @@ function New-KbEntraGroup {
 
         Requires an active Connect-MgGraph session with Group.Read.All
         (dry-run) or Group.ReadWrite.All (real run) — call
-        Test-KbGraphWriteScope once before looping over many groups
+        Assert-KbGraphScopes once before looping over many groups
         rather than relying on this function to catch a missing scope
         on every single call.
 
@@ -576,7 +755,12 @@ Export-ModuleMember -Function `
     Get-KbAbsoluteSiteUrl, `
     Test-KbEnvironmentReferences, `
     Test-KbGraphPermissionError, `
-    Test-KbGraphWriteScope, `
+    Assert-KbGraphScopes, `
+    Get-KbMembershipDiff, `
+    Get-KbAdminDeclaration, `
+    Resolve-KbUserId, `
+    Sync-KbGroupMembers, `
+    Sync-KbGroupOwners, `
     New-KbEntraGroup, `
     New-KbSharePointSite, `
     New-KbSharePointLibrary, `

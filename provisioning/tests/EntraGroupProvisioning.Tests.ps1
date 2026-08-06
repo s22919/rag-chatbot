@@ -1,6 +1,6 @@
 <#
     Pester tests for the Graph-calling group-provisioning logic
-    (New-KbEntraGroup, Test-KbGraphWriteScope, Test-KbGraphPermissionError)
+    (New-KbEntraGroup, Assert-KbGraphScopes, Test-KbGraphPermissionError)
     using Mock to fake Get-MgGroup/New-MgGroup/Get-MgContext — no real
     Microsoft.Graph modules or tenant access required to run these.
     Requires Pester 5+ (Mock -CommandName works on commands that
@@ -37,25 +37,25 @@ Describe 'Test-KbGraphPermissionError' {
     }
 }
 
-Describe 'Test-KbGraphWriteScope' {
+Describe 'Assert-KbGraphScopes' {
     It 'throws when there is no active Graph session' {
         Mock -CommandName Get-MgContext -MockWith { $null }
-        { Test-KbGraphWriteScope } | Should -Throw '*No active Microsoft Graph session*'
+        { Assert-KbGraphScopes -AnyOf @('Group.ReadWrite.All') -Purpose 'test' } | Should -Throw '*No active Microsoft Graph session*'
     }
 
-    It 'throws when the session lacks Group.ReadWrite.All for a real (non-dry-run) call' {
+    It 'throws when the session lacks any of the required scopes' {
         Mock -CommandName Get-MgContext -MockWith { [PSCustomObject]@{ Scopes = @('User.Read') } }
-        { Test-KbGraphWriteScope } | Should -Throw '*Group.ReadWrite.All*'
+        { Assert-KbGraphScopes -AnyOf @('Group.ReadWrite.All') -Purpose 'creating groups' } | Should -Throw '*Group.ReadWrite.All*'
     }
 
-    It 'passes when the session holds Group.ReadWrite.All' {
+    It 'passes when the session holds one of the required scopes' {
         Mock -CommandName Get-MgContext -MockWith { [PSCustomObject]@{ Scopes = @('Group.ReadWrite.All') } }
-        { Test-KbGraphWriteScope } | Should -Not -Throw
+        { Assert-KbGraphScopes -AnyOf @('Group.Read.All', 'Group.ReadWrite.All') -Purpose 'test' } | Should -Not -Throw
     }
 
-    It 'accepts Group.Read.All for -DryRun even without ReadWrite' {
-        Mock -CommandName Get-MgContext -MockWith { [PSCustomObject]@{ Scopes = @('Group.Read.All') } }
-        { Test-KbGraphWriteScope -DryRun } | Should -Not -Throw
+    It 'includes the Purpose text in the failure message' {
+        Mock -CommandName Get-MgContext -MockWith { [PSCustomObject]@{ Scopes = @() } }
+        { Assert-KbGraphScopes -AnyOf @('User.Read.All') -Purpose 'resolving admin UPNs' } | Should -Throw '*resolving admin UPNs*'
     }
 }
 

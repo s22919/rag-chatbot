@@ -12,6 +12,7 @@ Start with [`CLAUDE.md`](CLAUDE.md) — it's the compressed summary of every har
 | [`copilot-studio/`](copilot-studio/README.md) | Agent-level config: knowledge source registration spec, topic inventory |
 | [`adaptive-cards/`](adaptive-cards/README.md) | Adaptive Card JSON for bot-authored UI |
 | [`evaluation/`](evaluation/README.md) | Grounding/hallucination sampling harness |
+| [`compliance/`](compliance/access-reviews/README.md) | Access-review reports for admin group membership (GDPR accountability artifacts) |
 
 ## Secrets
 
