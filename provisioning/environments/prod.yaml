@@ -15,6 +15,7 @@ tenant:
   hostname: contoso.sharepoint.com
   admin_url: https://contoso-admin.sharepoint.com
   entra_tenant_id: "00000000-0000-0000-0000-000000000000" # placeholder
+  content_type_hub_url: https://contoso.sharepoint.com/sites/contenttypehub
 
 power_platform:
   environment_id: "00000000-0000-0000-0000-000000000000" # placeholder

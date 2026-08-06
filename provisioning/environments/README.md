@@ -17,7 +17,7 @@ Mixing environment coordinates into `ia-config.yaml` would mean every dev/test/p
 | Section | Set by | Notes |
 |---|---|---|
 | `environment` | Hand-authored, once | Must match the filename — `Get-KbEnvironmentOverlay` throws if it doesn't |
-| `tenant` | Hand-authored, once | Hostname/admin URL/tenant ID for that environment's M365 tenant |
+| `tenant` | Hand-authored, once | Hostname/admin URL/tenant ID for that environment's M365 tenant, plus `content_type_hub_url` — the tenant's pre-existing Content Type Hub site. This project does not create or designate that hub; it's assumed to already exist (a tenant-wide admin decision, independent of this project) — see `09-provision-content-types.ps1` |
 | `power_platform` | Hand-authored, once | Which Power Platform environment hosts the Copilot Studio agent + flows for this tier |
 | `key_vault` | Hand-authored, once | URI only — never a credential (see CLAUDE.md rule 8) |
 | `entra_group_object_ids` | **Generated** — sparse, filled in by provisioning | Key = deterministic group name from `ia-config.yaml` + naming convention. Value = the real Entra object ID once that group exists in this environment's tenant |

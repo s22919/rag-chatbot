@@ -18,6 +18,13 @@ tenant:
   hostname: contoso-dev.sharepoint.com
   admin_url: https://contoso-dev-admin.sharepoint.com
   entra_tenant_id: "00000000-0000-0000-0000-000000000000" # placeholder — replace with real tenant GUID
+  # URL of the tenant's designated Content Type Hub site. This project
+  # does NOT create or designate the hub itself -- which site is the
+  # hub is a tenant-wide admin decision (SharePoint Admin Center),
+  # normally made once, independent of this project, and likely
+  # already exists or doesn't regardless of anything here. See
+  # provisioning/scripts/09-provision-content-types.ps1's docstring.
+  content_type_hub_url: https://contoso-dev.sharepoint.com/sites/contenttypehub
 
 power_platform:
   environment_id: "00000000-0000-0000-0000-000000000000" # placeholder — replace with real environment GUID

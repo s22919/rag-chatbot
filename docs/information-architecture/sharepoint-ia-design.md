@@ -74,12 +74,19 @@ This replaced an earlier 4-role draft (admins/contributors/readers/archive_reade
 
 ## Content types and metadata — no lifecycle column, by design
 
-Two content types, defined once and syndicated from a content type hub (not redefined per site — duplicating a content type definition 21 times is exactly the kind of drift risk this design is trying to avoid elsewhere):
+Two content types, defined once and syndicated from a content type hub (not redefined per site — duplicating a content type definition 21 times is exactly the kind of drift risk this design is trying to avoid elsewhere), provisioned by `provisioning/scripts/09-provision-content-types.ps1` and attached to libraries by `10-associate-content-types.ps1`:
 
-- **KB Article** (used by Approved-Static, Approved-Dynamic, Pending-Approval): Title, Description, Content Owner, Tags, Next Review Date.
-- **KB Archived Article** (used by Archive): Title, Description, Content Owner, Tags, Original Library, Archived Date.
+- **KB Article** (used by Approved-Static, Approved-Dynamic, Pending-Approval): Title, Description, Content Owner, Language, Source, Submission Date, Approval Date, Approving Admin, Review Due Date, Tags.
+- **KB Archived Article** (used by Archive): the same set, plus Original Library and Archived Date.
 
-**There is deliberately no "Lifecycle Stage" column anywhere.** The library a document physically sits in *is* its lifecycle state. Adding a parallel metadata column that says the same thing creates a second source of truth that can drift from reality (a column says "Approved" while the file is still sitting in Pending-Approval) — precisely the failure mode the URL-addressability constraint exists to prevent. `Original Library` and `Archived Date` on the archive content type are not exceptions to this: they record history for audit purposes, they don't get used to decide what the agent can see.
+Every document carries the 7 governance/reporting columns (Content Owner, Language, Source, Submission Date, Approval Date, Approving Admin, Review Due Date) regardless of which library it's in — including once it's archived, since the point is an audit trail spanning the document's whole life, not just its active phase. `Approval Date`/`Approving Admin` are simply blank for anything still sitting in Pending-Approval; that's the expected state, not a data quality problem. `Tags` (Managed Metadata) is defined but not yet provisioned — it needs a Term Store term set, a separate prerequisite `09` doesn't build.
+
+**There is deliberately no "Lifecycle Stage" column anywhere, for two mechanical reasons, not a style preference:**
+
+1. **It couldn't enforce anything even if it existed.** Copilot Studio's knowledge sources are scoped by library URL (see "Why folders are the wrong tool" above) — a "Status" column claiming a document is approved doesn't change what an indexed library actually exposes to the agent. Metadata describes; only location scopes.
+2. **It would be a second source of truth for a fact the library location already states, with nothing keeping the two in sync.** A column saying "Approved" while the file is still physically sitting in Pending-Approval (or vice versa) is exactly the drift failure mode the whole library-not-folder design exists to prevent — see "Why folders are the wrong tool for the lifecycle dimension" above; a lifecycle-state *column* would reintroduce the identical problem one layer up.
+
+`Original Library` and `Archived Date` on the archive content type are not exceptions to this: `Original Library` is written once, when an item moves into Archive, and never updated again — a historical stamp, not a live indicator that could drift. `Archived Date` drives nothing by itself (the retention label does); it's audit/visibility only.
 
 ## Object count at 5 departments / 15 teams
 
@@ -91,8 +98,8 @@ Audience scopes = 1 org-wide + 5 departments + 15 teams = **21 scopes**.
 | Libraries | 4 | **84** | Fixed lifecycle template × scopes |
 | Entra security groups | 2 | **42** | Fixed role template × scopes (`administrator`, `consumer` — see Permissions model above) |
 | Content type definitions | — | **2** | Defined once, hub-syndicated — not per scope |
-| Custom metadata columns | — | **6** | Defined once as site columns — not per scope |
+| Custom metadata columns | — | **11** | Defined once as site columns — not per scope. 10 are actually buildable today; `Tags` (Managed Metadata) needs a Term Store term set that doesn't exist yet |
 
-**Total provisioned objects: 147** (21 sites + 84 libraries + 42 groups), plus 8 shared definitions (2 content types + 6 columns) that exist exactly once regardless of scope count.
+**Total provisioned objects: 147** (21 sites + 84 libraries + 42 groups), plus 13 shared definitions (2 content types + 11 columns) that exist exactly once regardless of scope count.
 
 The number that actually matters for maintainability isn't 147 — it's that **the only hand-maintained input is the 21-row `scopes` list** plus the fixed lifecycle/role templates, which are written once. Adding a 16th team is a one-line addition to `ia-config.yaml`; the provisioning script derives the 4 new libraries and 2 new groups that follow from it. If growth is expected to go materially beyond ~20–30 teams, revisit whether every team needs its own full 4-library site versus grouping smaller teams under their department scope — at that point site-count (not config complexity) becomes the real maintainability constraint.

@@ -880,6 +880,299 @@ function New-KbSharePointLibrary {
     }
 }
 
+function Get-KbPnPFieldType {
+    <#
+        Maps an ia-config.yaml metadata_columns[].type value to the
+        PnP.PowerShell New-PnPField -Type parameter value. Returns
+        $null for ManagedMetadata — that type is not provisioned by
+        New-KbSiteColumn (see its docstring for why).
+    #>
+    param([Parameter(Mandatory)][string]$ColumnType)
+
+    switch ($ColumnType) {
+        'Note'            { return 'Note' }
+        'Text'            { return 'Text' }
+        'DateTime'        { return 'DateTime' }
+        'Choice'          { return 'Choice' }
+        'PersonOrGroup'   { return 'User' }
+        'ManagedMetadata' { return $null }
+        default { throw "Unknown metadata_columns type '$ColumnType' — no PnP field type mapping defined for it." }
+    }
+}
+
+function New-KbSiteColumn {
+    <#
+        Idempotent create-or-confirm for a single site column (field)
+        at the Content Type Hub, mirroring New-KbEntraGroup's
+        contract. Looks the field up by internal name first
+        (Get-PnPField); the internal name is derived from the column's
+        snake_case key via ConvertTo-KbPascalCase (e.g.
+        'content_owner' -> 'ContentOwner'), same conversion used for
+        library internal names.
+
+        Returns Action = 'Unsupported' for a ManagedMetadata column
+        without attempting anything, rather than failing or silently
+        skipping without a trace — Managed Metadata fields require an
+        existing Term Store term set (New-PnPTaxonomyField, a
+        different cmdlet with a different prerequisite), which is a
+        separate, not-yet-built piece of infrastructure. Callers
+        (New-KbContentType) must treat 'Unsupported' the same as a
+        failure for the purpose of "did this content type actually get
+        every column it's supposed to have" — it did not.
+
+        Requires an explicit -Connection to the Content Type Hub site.
+        NEW-PNPFIELD'S EXACT PARAMETER SET (particularly -Choices for
+        Choice fields and -Required) is the least-verified part of
+        this repo's PnP surface — more version-sensitive than the
+        site/library cmdlets in New-KbSharePointSite/Library. Verify
+        against your installed PnP.PowerShell version before trusting
+        this against a real tenant.
+    #>
+    param(
+        [Parameter(Mandatory)]$Column,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    $internalName = ConvertTo-KbPascalCase -SnakeCase $Column.key
+    $pnpType = Get-KbPnPFieldType -ColumnType $Column.type
+
+    if (-not $pnpType) {
+        return [PSCustomObject]@{
+            Key = $Column.key; InternalName = $internalName; Action = 'Unsupported'
+            Detail = "Column type '$($Column.type)' has no PnP field mapping (Managed Metadata needs a Term Store term set first — not yet built)."
+        }
+    }
+
+    try {
+        $existing = Get-PnPField -Identity $internalName -Connection $Connection -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{
+                Key = $Column.key; InternalName = $internalName
+                Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+                Detail = "Lookup failed: $($_.Exception.Message)"
+            }
+        }
+        $existing = $null
+    }
+
+    if ($existing) {
+        return [PSCustomObject]@{ Key = $Column.key; InternalName = $internalName; Action = 'AlreadyExists'; Detail = $null }
+    }
+    if ($DryRun) {
+        return [PSCustomObject]@{ Key = $Column.key; InternalName = $internalName; Action = 'WouldCreate'; Detail = $null }
+    }
+
+    try {
+        $params = @{
+            DisplayName  = $Column.display_name
+            InternalName = $internalName
+            Type         = $pnpType
+            Group        = 'Knowledge Base'
+            Connection   = $Connection
+            ErrorAction  = 'Stop'
+        }
+        if ($pnpType -eq 'Choice' -and $Column.choices) { $params['Choices'] = $Column.choices }
+        if ($Column.required) { $params['Required'] = $true }
+
+        New-PnPField @params | Out-Null
+        return [PSCustomObject]@{ Key = $Column.key; InternalName = $internalName; Action = 'Created'; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Key = $Column.key; InternalName = $internalName
+            Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            Detail = $_.Exception.Message
+        }
+    }
+}
+
+function New-KbContentType {
+    <#
+        Idempotent create-or-confirm for a single content type at the
+        Content Type Hub, plus attaching every column it references in
+        ia-config.yaml. $ColumnInternalNames maps column key -> the
+        internal name New-KbSiteColumn produced for it (or is missing
+        the key entirely if that column wasn't successfully
+        provisioned) — a content type that's missing one of its
+        columns is a partial, explicitly reported state
+        (ColumnsFailed), never a silent success.
+
+        Add-PnPFieldToContentType's idempotency isn't independently
+        verified — this treats an "already"/"duplicate"/"exists"-
+        flavored error from it as success (field already attached)
+        rather than a failure, since re-running this function is
+        expected to be a no-op on a second pass. Verify this pattern
+        actually matches your installed PnP.PowerShell version's error
+        text.
+
+        Requires an explicit -Connection to the Content Type Hub site.
+    #>
+    param(
+        [Parameter(Mandatory)]$ContentType,
+        [Parameter(Mandatory)][hashtable]$ColumnInternalNames,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    try {
+        $existing = Get-PnPContentType -Identity $ContentType.display_name -Connection $Connection -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{
+                Key = $ContentType.key
+                Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+                Detail = "Lookup failed: $($_.Exception.Message)"; ColumnsAttached = @(); ColumnsFailed = @()
+            }
+        }
+        $existing = $null
+    }
+
+    if ($existing) {
+        $ctAction = 'AlreadyExists'
+    } elseif ($DryRun) {
+        return [PSCustomObject]@{ Key = $ContentType.key; Action = 'WouldCreate'; Detail = $null; ColumnsAttached = @(); ColumnsFailed = @() }
+    } else {
+        try {
+            $parent = Get-PnPContentType -Identity $ContentType.parent -Connection $Connection -ErrorAction Stop
+            $existing = New-PnPContentType -Name $ContentType.display_name -Group 'Knowledge Base' -ParentContentType $parent -Connection $Connection -ErrorAction Stop
+            $ctAction = 'Created'
+        } catch {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{
+                Key = $ContentType.key
+                Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+                Detail = $_.Exception.Message; ColumnsAttached = @(); ColumnsFailed = @()
+            }
+        }
+    }
+
+    $columnsAttached = @()
+    $columnsFailed = @()
+    foreach ($colKey in $ContentType.columns) {
+        $internalName = $ColumnInternalNames[$colKey]
+        if (-not $internalName) {
+            $columnsFailed += "$colKey (not successfully provisioned as a site column — see New-KbSiteColumn results)"
+            continue
+        }
+        if ($DryRun) { continue }
+        try {
+            Add-PnPFieldToContentType -Field $internalName -ContentType $existing -Connection $Connection -ErrorAction Stop
+            $columnsAttached += $colKey
+        } catch {
+            if ($_.Exception.Message -match 'already|duplicate|exists') {
+                $columnsAttached += $colKey
+            } else {
+                $columnsFailed += "$colKey ($($_.Exception.Message))"
+            }
+        }
+    }
+
+    return [PSCustomObject]@{ Key = $ContentType.key; Action = $ctAction; Detail = $null; ColumnsAttached = $columnsAttached; ColumnsFailed = $columnsFailed }
+}
+
+function Test-KbContentTypeAvailable {
+    <#
+        Checks whether a hub-published content type has synced down to
+        a given SITE yet. Content type syndication from the hub runs
+        on a scheduled timer job, not synchronously — this is expected
+        to return $false for a while (minutes to hours, tenant-
+        dependent) after 09-provision-content-types.ps1 creates it at
+        the hub. Callers must treat that as a normal, retryable state,
+        not an error — see Add-KbContentTypeToLibrary's 'NotYetSynced'
+        outcome.
+
+        Requires an explicit -Connection scoped to the target SITE
+        (not the hub).
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ContentTypeName,
+        [Parameter(Mandatory)]$Connection
+    )
+
+    try {
+        Get-PnPContentType -Identity $ContentTypeName -Connection $Connection -ErrorAction Stop | Out-Null
+        return $true
+    } catch {
+        if ($_.Exception.Message -match 'does not exist|Cannot find|could not be found|404') {
+            return $false
+        }
+        throw
+    }
+}
+
+function Add-KbContentTypeToLibrary {
+    <#
+        Idempotent: associates an already-synced content type to a
+        library. Enables content-type management on the library first
+        if not already enabled. Deliberately does NOT remove the
+        library's default "Document" content type — narrowing a
+        library to only the KB content type wasn't asked for and could
+        have side effects on any existing items; this only adds.
+
+        Returns Action = 'NotYetSynced' (not a failure) if the content
+        type hasn't propagated from the hub to this site yet — see
+        Test-KbContentTypeAvailable.
+
+        Requires an explicit -Connection scoped to the target SITE.
+        Get-PnPList's -Includes parameter and the returned object's
+        ContentTypes/ContentTypesEnabled properties are the least-
+        verified part of this function — confirm they resolve as
+        expected against your installed PnP.PowerShell version.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$InternalName,
+        [Parameter(Mandatory)][string]$ContentTypeName,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    try {
+        $list = Get-PnPList -Identity $InternalName -Includes ContentTypes, ContentTypesEnabled -Connection $Connection -ErrorAction Stop
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Library = $InternalName
+            Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            Detail = "List lookup failed: $($_.Exception.Message)"
+        }
+    }
+
+    $alreadyAttached = @($list.ContentTypes | Where-Object { $_.Name -eq $ContentTypeName })
+    if ($alreadyAttached.Count -gt 0) {
+        return [PSCustomObject]@{ Library = $InternalName; Action = 'AlreadyExists'; Detail = $null }
+    }
+
+    if (-not (Test-KbContentTypeAvailable -ContentTypeName $ContentTypeName -Connection $Connection)) {
+        return [PSCustomObject]@{
+            Library = $InternalName; Action = 'NotYetSynced'
+            Detail = "Content type '$ContentTypeName' has not synced down from the hub to this site yet — syndication runs on a timer, retry later."
+        }
+    }
+
+    if ($DryRun) {
+        return [PSCustomObject]@{ Library = $InternalName; Action = 'WouldCreate'; Detail = $null }
+    }
+
+    try {
+        if (-not $list.ContentTypesEnabled) {
+            Set-PnPList -Identity $InternalName -EnableContentTypes $true -Connection $Connection -ErrorAction Stop
+        }
+        Add-PnPContentTypeToList -List $InternalName -ContentType $ContentTypeName -Connection $Connection -ErrorAction Stop
+        return [PSCustomObject]@{ Library = $InternalName; Action = 'Created'; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Library = $InternalName
+            Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            Detail = $_.Exception.Message
+        }
+    }
+}
+
 function Register-KbKnowledgeSource {
     <#
         NOT IMPLEMENTED — deliberately. As of writing there isn't a
@@ -987,6 +1280,11 @@ Export-ModuleMember -Function `
     Connect-KbPnPSite, `
     New-KbSharePointSite, `
     New-KbSharePointLibrary, `
+    Get-KbPnPFieldType, `
+    New-KbSiteColumn, `
+    New-KbContentType, `
+    Test-KbContentTypeAvailable, `
+    Add-KbContentTypeToLibrary, `
     Register-KbKnowledgeSource, `
     Test-KbLiveGroupExists, `
     Test-KbLiveSiteExists

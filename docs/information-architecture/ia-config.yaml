@@ -50,8 +50,39 @@ permission_roles:
 
 # ---------------------------------------------------------------------
 # Metadata columns: defined once as site columns, referenced by key from
-# content_types below. No lifecycle-state column exists anywhere — the
-# library a document sits in IS its lifecycle state.
+# content_types below.
+#
+# WHY THERE IS NO "LIFECYCLE STAGE" COLUMN HERE, ON PURPOSE:
+# Lifecycle state (approved-static / approved-dynamic / pending-approval
+# / archive) is scoped by WHICH LIBRARY a document sits in, never by a
+# metadata value — see governance_rules.archive-never-reachable and
+# CLAUDE.md rules 1/6. Two mechanical reasons, not just a style
+# preference:
+#   1. Copilot Studio's knowledge sources are scoped by URL/library
+#      (docs/information-architecture/sharepoint-ia-design.md). A
+#      metadata column can't change what a URL-scoped knowledge source
+#      can see — the agent would still be able to retrieve a document
+#      sitting in an indexed library regardless of what any "Status"
+#      column on it claimed. A lifecycle-state column would describe
+#      reality without being able to enforce it.
+#   2. Even purely for reporting, a duplicate lifecycle-state column
+#      is a second source of truth that can drift from the first (the
+#      column says "Approved" while the file is still physically in
+#      Pending-Approval, or vice versa, because someone edited metadata
+#      without moving the file, or moved the file without updating
+#      metadata). The columns below are deliberately about things a
+#      library location can't already tell you — who, when, in what
+#      language, approved by whom — not a restatement of location.
+# The one location-adjacent column here, original_library, is a
+# one-time archive-audit stamp (see its note), not a live lifecycle
+# indicator — it's never updated after an item is archived, so it can't
+# drift the way a live "current stage" column could.
+#
+# The 7 columns below (content_owner, language, source, submission_date,
+# approval_date, approving_admin, review_due_date) are governance/
+# reporting metadata, not agent-scoping metadata — every document
+# carries them regardless of which library it's in, and the agent never
+# reads them to decide what it can answer from.
 # ---------------------------------------------------------------------
 metadata_columns:
   - key: description
@@ -60,17 +91,41 @@ metadata_columns:
   - key: content_owner
     display_name: "Content Owner"
     type: PersonOrGroup
+    note: "Governance/reporting. The person accountable for this document's accuracy — not necessarily who uploaded it."
+  - key: language
+    display_name: "Language"
+    type: Choice
+    choices: [pl, en]
+    required: true
+    note: "Governance/reporting, ties to FR-2 (bilingual PL/EN). Not used for retrieval routing — Copilot Studio matches the user's own typed language regardless of this column."
+  - key: source
+    display_name: "Source"
+    type: Text
+    note: "Governance/reporting. Where this content originated (a system name, a URL, an event/meeting reference) — free text, not a controlled list."
+  - key: submission_date
+    display_name: "Submission Date"
+    type: DateTime
+    note: "Governance/reporting. When this document was originally submitted to the knowledge base, via the file-submission flow (FR-6)."
+  - key: approval_date
+    display_name: "Approval Date"
+    type: DateTime
+    note: "Governance/reporting. Set when a scope administrator approves the submission (FR-6d). Blank for anything still in Pending-Approval — that's expected, not an error."
+  - key: approving_admin
+    display_name: "Approving Admin"
+    type: PersonOrGroup
+    note: "Governance/reporting. Who approved it — cross-references against the access-review reports (CLAUDE.md rule 12) to confirm the approver was actually a declared admin for that scope at the time."
+  - key: review_due_date
+    display_name: "Review Due Date"
+    type: DateTime
   - key: tags
     display_name: "Tags"
     type: ManagedMetadata
-  - key: review_date
-    display_name: "Next Review Date"
-    type: DateTime
+    note: "NOT provisioned by 09-provision-content-types.ps1 yet — Managed Metadata columns require a Term Store term set to already exist, which is a separate, not-yet-built prerequisite. See that script's docstring."
   - key: original_library
     display_name: "Original Library"
     type: Choice
     choices: [ApprovedStatic, ApprovedDynamic, PendingApproval]
-    note: "Audit trail only — set when an item is moved into Archive. Never used to determine agent reachability."
+    note: "Audit trail only — set once when an item is moved into Archive, never updated again. Never used to determine agent reachability (see the block comment above)."
   - key: archived_date
     display_name: "Archived Date"
     type: DateTime
@@ -78,18 +133,22 @@ metadata_columns:
 
 # ---------------------------------------------------------------------
 # Content types: defined once, hub-syndicated. Never redefine locally
-# per site.
+# per site. Both content types below carry the full governance column
+# set (content_owner, language, source, submission_date, approval_date,
+# approving_admin, review_due_date) — "every document carries them,"
+# archived documents included, since the point is an audit trail that
+# survives the document's whole lifecycle, not just its active phase.
 # ---------------------------------------------------------------------
 content_types:
   - key: kb_article
     display_name: "KB Article"
     parent: Document
-    columns: [description, content_owner, tags, review_date]
+    columns: [description, content_owner, language, source, submission_date, approval_date, approving_admin, review_due_date, tags]
     hub_syndicated: true
   - key: kb_archived_article
     display_name: "KB Archived Article"
     parent: Document
-    columns: [description, content_owner, tags, original_library, archived_date]
+    columns: [description, content_owner, language, source, submission_date, approval_date, approving_admin, review_due_date, tags, original_library, archived_date]
     hub_syndicated: true
 
 # ---------------------------------------------------------------------
