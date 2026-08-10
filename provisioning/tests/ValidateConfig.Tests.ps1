@@ -36,4 +36,12 @@ Describe 'Test-KbGovernanceRules' {
         $failures = Test-KbGovernanceRules -Config $config
         $failures | Should -Contain "Team 'ghost' references dept_code 'doesnotexist', which has no matching department scope."
     }
+
+    It 'fails when audit retention (workflow_lists.retention) would not outlive content retention (ADR 0003)' {
+        $config = Get-KbConfig
+        $archiveDays = ($config.lifecycle_libraries | Where-Object { $_.key -eq 'archive' }).retention.delete_after_days
+        $config.workflow_lists.retention.delete_after_days = $archiveDays   # equal, not greater -- should fail
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "workflow_lists.retention.delete_after_days ($archiveDays) must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days ($archiveDays) — see ADR 0003."
+    }
 }

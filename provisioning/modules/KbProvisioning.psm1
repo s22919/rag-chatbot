@@ -176,6 +176,36 @@ function Test-KbGovernanceRules {
         }
     }
 
+    # workflow-lists-have-fields
+    foreach ($listName in @('submissions', 'history')) {
+        $list = $Config.workflow_lists.$listName
+        $fields = @($list.fields)
+        if ($fields.Count -eq 0) {
+            $failures += "workflow_lists.$listName.fields must not be empty."
+        } else {
+            $dupeFields = $fields | ForEach-Object { $_.key } | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }
+            foreach ($dupe in $dupeFields) {
+                $failures += "workflow_lists.$listName.fields key '$dupe' is listed more than once."
+            }
+        }
+    }
+
+    # workflow-policy-sla-sane
+    $policy = $Config.workflow_policy
+    if ($policy.admin_sla_reminder_at_days -ge $policy.admin_sla_days) {
+        $failures += "workflow_policy.admin_sla_reminder_at_days ($($policy.admin_sla_reminder_at_days)) must be strictly less than admin_sla_days ($($policy.admin_sla_days))."
+    }
+    if ($policy.submitter_sla_reminder_at_days -ge $policy.submitter_correction_sla_days) {
+        $failures += "workflow_policy.submitter_sla_reminder_at_days ($($policy.submitter_sla_reminder_at_days)) must be strictly less than submitter_correction_sla_days ($($policy.submitter_correction_sla_days))."
+    }
+
+    # audit-retention-outlives-content-retention
+    $auditDays = $Config.workflow_lists.retention.delete_after_days
+    $contentDays = $archive.retention.delete_after_days
+    if ($auditDays -and $contentDays -and $auditDays -le $contentDays) {
+        $failures += "workflow_lists.retention.delete_after_days ($auditDays) must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days ($contentDays) — see ADR 0003."
+    }
+
     return $failures
 }
 
@@ -852,6 +882,15 @@ function New-KbSharePointLibrary {
         (see Connect-KbPnPSite), not the admin connection — library
         operations run against a specific site's context.
 
+        -Template defaults to DocumentLibrary (the only thing this
+        function created before workflow lists existed). Also used
+        with -Template GenericList by 16-provision-workflow-lists.ps1
+        for WorkflowSubmissions/WorkflowSubmissionHistory — those are
+        process state for the approval flow, not documents, so a
+        generic list is the correct PnP template, not a reuse-for-
+        convenience shortcut. Same idempotent create-or-confirm
+        contract either way.
+
         Returns a PSCustomObject: { InternalName; Action; ListId; Detail }
         where Action is one of AlreadyExists / WouldCreate / Created /
         PermissionDenied / Failed.
@@ -860,6 +899,7 @@ function New-KbSharePointLibrary {
         [Parameter(Mandatory)][string]$InternalName,
         [Parameter(Mandatory)][string]$DisplayName,
         [Parameter(Mandatory)]$Connection,
+        [string]$Template = 'DocumentLibrary',
         [switch]$DryRun
     )
 
@@ -885,7 +925,7 @@ function New-KbSharePointLibrary {
     }
 
     try {
-        $list = New-PnPList -Title $DisplayName -Url $InternalName -Template DocumentLibrary -Connection $Connection -ErrorAction Stop
+        $list = New-PnPList -Title $DisplayName -Url $InternalName -Template $Template -Connection $Connection -ErrorAction Stop
         return [PSCustomObject]@{ InternalName = $InternalName; Action = 'Created'; ListId = $list.Id.ToString(); Detail = $null }
     } catch {
         $isPermissionError = Test-KbPermissionError -ErrorRecord $_
@@ -911,6 +951,8 @@ function Get-KbPnPFieldType {
         'DateTime'        { return 'DateTime' }
         'Choice'          { return 'Choice' }
         'PersonOrGroup'   { return 'User' }
+        'YesNo'           { return 'Boolean' }
+        'Number'          { return 'Number' }
         'ManagedMetadata' { return $null }
         default { throw "Unknown metadata_columns type '$ColumnType' — no PnP field type mapping defined for it." }
     }
@@ -987,6 +1029,93 @@ function New-KbSiteColumn {
             InternalName = $internalName
             Type         = $pnpType
             Group        = 'Knowledge Base'
+            Connection   = $Connection
+            ErrorAction  = 'Stop'
+        }
+        if ($pnpType -eq 'Choice' -and $Column.choices) { $params['Choices'] = $Column.choices }
+        if ($Column.required) { $params['Required'] = $true }
+
+        New-PnPField @params | Out-Null
+        return [PSCustomObject]@{ Key = $Column.key; InternalName = $internalName; Action = 'Created'; Detail = $null }
+    } catch {
+        $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+        return [PSCustomObject]@{
+            Key = $Column.key; InternalName = $internalName
+            Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+            Detail = $_.Exception.Message
+        }
+    }
+}
+
+function New-KbListField {
+    <#
+        Idempotent create-or-confirm for a single LIST-SCOPED field
+        (as opposed to New-KbSiteColumn's hub-syndicated SITE column).
+        Used by 16-provision-workflow-lists.ps1 for WorkflowSubmissions/
+        WorkflowSubmissionHistory's fields (ia-config.yaml's
+        workflow_lists) — these are process state specific to those two
+        lists, not governance metadata meant to be reused across
+        content types (CLAUDE.md rule 6 / that section's own comment
+        block), so they deliberately do NOT go through the Content
+        Type Hub the way metadata_columns/content_types do. Mirrors
+        New-KbSiteColumn's contract otherwise (same internal-name
+        derivation, same Choices/Required handling, same Unsupported-
+        for-ManagedMetadata behavior via Get-KbPnPFieldType), so the two
+        functions can't quietly define "how do we turn a column config
+        entry into a PnP field" two different ways.
+
+        Requires an explicit -Connection to the TARGET SITE (not the
+        hub) and -List (the internal name New-KbSharePointLibrary
+        created, e.g. WorkflowSubmissions).
+
+        Same unverified-parameter-set caveat as New-KbSiteColumn —
+        New-PnPField's -List-scoped call shares the identical
+        version-sensitivity risk.
+    #>
+    param(
+        [Parameter(Mandatory)]$Column,
+        [Parameter(Mandatory)][string]$List,
+        [Parameter(Mandatory)]$Connection,
+        [switch]$DryRun
+    )
+
+    $internalName = ConvertTo-KbPascalCase -SnakeCase $Column.key
+    $pnpType = Get-KbPnPFieldType -ColumnType $Column.type
+
+    if (-not $pnpType) {
+        return [PSCustomObject]@{
+            Key = $Column.key; InternalName = $internalName; Action = 'Unsupported'
+            Detail = "Column type '$($Column.type)' has no PnP field mapping."
+        }
+    }
+
+    try {
+        $existing = Get-PnPField -List $List -Identity $internalName -Connection $Connection -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'does not exist|Cannot find|could not be found|404') {
+            $isPermissionError = Test-KbPermissionError -ErrorRecord $_
+            return [PSCustomObject]@{
+                Key = $Column.key; InternalName = $internalName
+                Action = if ($isPermissionError) { 'PermissionDenied' } else { 'Failed' }
+                Detail = "Lookup failed: $($_.Exception.Message)"
+            }
+        }
+        $existing = $null
+    }
+
+    if ($existing) {
+        return [PSCustomObject]@{ Key = $Column.key; InternalName = $internalName; Action = 'AlreadyExists'; Detail = $null }
+    }
+    if ($DryRun) {
+        return [PSCustomObject]@{ Key = $Column.key; InternalName = $internalName; Action = 'WouldCreate'; Detail = $null }
+    }
+
+    try {
+        $params = @{
+            List         = $List
+            DisplayName  = $Column.display_name
+            InternalName = $internalName
+            Type         = $pnpType
             Connection   = $Connection
             ErrorAction  = 'Stop'
         }
@@ -1244,6 +1373,32 @@ function Get-KbExpectedSitePermissions {
         }
     }
     return $expected
+}
+
+function Get-KbExpectedWorkflowListPermissions {
+    <#
+        Expected {Role; PermissionLevel} pairs for WorkflowSubmissions/
+        WorkflowSubmissionHistory — hardcoded to administrator-only
+        Full Control, unlike Get-KbExpectedLibraryPermissions which
+        derives this from ia-config.yaml's applies_to_libraries.
+        Deliberate, not a shortcut: there is exactly one role with any
+        legitimate reason to see workflow state at all (rule 5 already
+        restricts SharePoint access to Entra groups, and consumer's
+        whole purpose is read access to APPROVED content — it has no
+        role here), so a per-role config toggle would be a knob with
+        only one valid setting. If a second role's access to workflow
+        data is ever genuinely needed, that's the point to generalize
+        this the way Get-KbExpectedLibraryPermissions already is, not
+        before.
+
+        Reused by both the (not-yet-written) grant path and any future
+        verification script, same shared-source pattern as
+        Get-KbExpectedLibraryPermissions/Get-KbPermissionDiff.
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $adminRole = $Config.permission_roles.administrator
+    return @([PSCustomObject]@{ Role = 'administrator'; PermissionLevel = $adminRole.sharepoint_permission_level })
 }
 
 function Get-KbPermissionDiff {
@@ -1626,14 +1781,32 @@ function Connect-KbCompliance {
 
 function New-KbRetentionLabel {
     <#
-        Idempotent create-or-confirm for the archive deletion retention
-        label (a "compliance tag" in the underlying cmdlet API):
-        Delete-only action, duration from ia-config.yaml's
-        lifecycle_libraries.archive.retention.delete_after_days (90),
-        timer based on when the label was APPLIED — not item creation
-        or last-modified date — matching ADR 0002's decision. Looks
-        the tag up by name first (Get-ComplianceTag); only calls
-        New-ComplianceTag if missing.
+        Idempotent create-or-confirm for a retention label (a
+        "compliance tag" in the underlying cmdlet API). Used for BOTH
+        of this repo's retention labels — archive content deletion
+        (ADR 0002, delete_after_days 90, no reviewer) and audit-record
+        retention (ADR 0003, delete_after_days 2190, WITH a reviewer)
+        — via the same function, since the only real difference
+        between them is duration and whether -DispositionReviewerEmail
+        is supplied; duplicating this function per label would just be
+        two copies of the same unverified cmdlet call.
+
+        Duration comes from the caller (ia-config.yaml's
+        lifecycle_libraries.archive.retention.delete_after_days or
+        workflow_lists.retention.delete_after_days respectively), timer
+        based on when the label was APPLIED — not item creation or
+        last-modified date — matching both ADRs' decision on that
+        point (they agree on the timer basis even though they disagree
+        on duration and review).
+
+        -DispositionReviewerEmail is optional. When supplied,
+        New-ComplianceTag is called with -ReviewerEmail, which is this
+        repo's best-faith understanding of how Security & Compliance
+        PowerShell gates a label's deletion behind a human disposition
+        review at the end of the retention period rather than deleting
+        unattended — UNVERIFIED, same posture as -RetentionType below.
+        When omitted, deletion is unattended (ADR 0002's archive
+        content).
 
         -RetentionType's exact accepted value for "clock starts when
         applied" is the single least-certain parameter in this whole
@@ -1641,17 +1814,24 @@ function New-KbRetentionLabel {
         available knowledge of the Security & Compliance PowerShell
         API, but this is exactly the kind of detail that varies across
         module/tenant versions and needs direct confirmation (create
-        one label by hand in the Purview portal with the settings ADR
-        0002 describes, then inspect it with Get-ComplianceTag to see
-        what -RetentionType value it actually reports).
+        one label by hand in the Purview portal with the settings the
+        relevant ADR describes, then inspect it with Get-ComplianceTag
+        to see what -RetentionType value — and, for a reviewer-gated
+        label, what property actually reports the reviewer — it really
+        reports).
 
         Returns a PSCustomObject: { Name; Action; Detail } where Action
         is one of AlreadyExists / WouldCreate / Created /
-        PermissionDenied / Failed.
+        PermissionDenied / Failed. AlreadyExists does NOT check that an
+        existing tag's reviewer/duration still match what was asked
+        for — same "create-or-confirm, not reconcile" posture as this
+        function has always had; drift there is what the matching
+        verify script (13/18) exists to catch.
     #>
     param(
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][int]$RetentionDays,
+        [string]$DispositionReviewerEmail,
         [switch]$DryRun
     )
 
@@ -1673,7 +1853,15 @@ function New-KbRetentionLabel {
     }
 
     try {
-        New-ComplianceTag -Name $Name -RetentionAction Delete -RetentionDuration $RetentionDays -RetentionType TaggedAgeInDays -ErrorAction Stop | Out-Null
+        $params = @{
+            Name              = $Name
+            RetentionAction   = 'Delete'
+            RetentionDuration = $RetentionDays
+            RetentionType     = 'TaggedAgeInDays'
+            ErrorAction       = 'Stop'
+        }
+        if ($DispositionReviewerEmail) { $params['ReviewerEmail'] = $DispositionReviewerEmail }
+        New-ComplianceTag @params | Out-Null
         return [PSCustomObject]@{ Name = $Name; Action = 'Created'; Detail = $null }
     } catch {
         $isPermissionError = Test-KbPermissionError -ErrorRecord $_
@@ -1825,34 +2013,49 @@ function Get-KbLibraryRetentionLabelStatus {
         Read-only: reports the CURRENT default retention label on a
         library (or $null if none) plus, if a label is set, the
         underlying compliance tag's own configured retention action/
-        duration/type — proving not just "a label is present" but
-        "the correct policy is actually what's in effect." Used by
-        13-verify-archive-retention.ps1; deliberately never called by
-        the assign script, to keep the read-and-assert path fully
-        independent of the write path's assumptions.
+        duration/type/reviewer — proving not just "a label is present"
+        but "the correct policy is actually what's in effect." Used by
+        13-verify-archive-retention.ps1 and 18-verify-audit-
+        retention.ps1; deliberately never called by either assign
+        script, to keep the read-and-assert path fully independent of
+        the write path's assumptions.
+
+        ReviewerEmail is read from $tag.ReviewerEmail — this repo's
+        best-faith guess at how Get-ComplianceTag surfaces disposition-
+        review configuration, same unverified status as everything
+        else New-KbRetentionLabel's docstring already flags. A blank/
+        null ReviewerEmail is read as "disposition review is off,"
+        which is the correct interpretation IF that guess is right.
     #>
     param(
         [Parameter(Mandatory)][string]$InternalName,
         [Parameter(Mandatory)]$Connection
     )
 
+    $empty = [PSCustomObject]@{ LabelName = $null; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; ReviewerEmail = $null; Error = $null }
+
     try {
         $current = Get-PnPLabel -List $InternalName -Connection $Connection -ErrorAction Stop
     } catch {
-        return [PSCustomObject]@{ LabelName = $null; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; Error = $_.Exception.Message }
+        $empty.Error = $_.Exception.Message
+        return $empty
     }
     if (-not $current -or -not $current.TagName) {
-        return [PSCustomObject]@{ LabelName = $null; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; Error = $null }
+        return $empty
     }
 
     try {
         $tag = Get-ComplianceTag -Identity $current.TagName -ErrorAction Stop
         return [PSCustomObject]@{
             LabelName = $current.TagName; RetentionAction = $tag.RetentionAction
-            RetentionDuration = $tag.RetentionDuration; RetentionType = $tag.RetentionType; Error = $null
+            RetentionDuration = $tag.RetentionDuration; RetentionType = $tag.RetentionType
+            ReviewerEmail = $tag.ReviewerEmail; Error = $null
         }
     } catch {
-        return [PSCustomObject]@{ LabelName = $current.TagName; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null; Error = "Label set but its tag definition could not be read: $($_.Exception.Message)" }
+        return [PSCustomObject]@{
+            LabelName = $current.TagName; RetentionAction = $null; RetentionDuration = $null; RetentionType = $null
+            ReviewerEmail = $null; Error = "Label set but its tag definition could not be read: $($_.Exception.Message)"
+        }
     }
 }
 
@@ -2278,4 +2481,6 @@ Export-ModuleMember -Function `
     Get-KbLibraryFileTypeFindings, `
     Move-KbFileToQuarantine, `
     Get-KbUnexpectedLibraries, `
-    Get-KbAdminMembershipDrift
+    Get-KbAdminMembershipDrift, `
+    New-KbListField, `
+    Get-KbExpectedWorkflowListPermissions

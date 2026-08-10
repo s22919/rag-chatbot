@@ -10,6 +10,7 @@ tenant:
   entra_tenant_id: "00000000-0000-0000-0000-000000000000" # placeholder
   content_type_hub_url: https://contoso-test.sharepoint.com/sites/contenttypehub
   onmicrosoft_domain: contoso-test.onmicrosoft.com
+  disposition_reviewer_email: compliance-reviewer@contoso.com # placeholder — see dev.yaml for what this is
 
 power_platform:
   environment_id: "00000000-0000-0000-0000-000000000000" # placeholder

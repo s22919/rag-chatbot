@@ -32,6 +32,14 @@ tenant:
   # (a GUID) -- this is the domain form some Microsoft 365 admin APIs
   # still expect.
   onmicrosoft_domain: contoso-dev.onmicrosoft.com
+  # Mailbox that receives the disposition-review task Purview generates
+  # at the end of the audit-record retention period (ia-config.yaml's
+  # workflow_lists.retention.disposition_review: true — ADR 0003), used
+  # by 17-apply-audit-retention.ps1's New-KbRetentionLabel call. Must
+  # be a real, monitored mailbox (a distribution list or shared mailbox
+  # is fine) — a reviewer task nobody sees defeats the point of turning
+  # review on at all. Placeholder — replace before running 17 for real.
+  disposition_reviewer_email: compliance-reviewer@contoso.com
 
 power_platform:
   environment_id: "00000000-0000-0000-0000-000000000000" # placeholder — replace with real environment GUID

@@ -180,6 +180,12 @@ lifecycle_libraries:
       mechanism: purview_retention_label
       trigger: label_applied_on_arrival
       delete_after_days: 90
+      # Unattended by design (ADR 0002) -- this is CONTENT that has
+      # already been superseded; nothing is lost by deleting it on
+      # schedule with no human checkpoint. Contrast workflow_lists.
+      # retention below, which reaches the opposite answer for a
+      # structurally different kind of record. See ADR 0003.
+      disposition_review: false
 
 # ---------------------------------------------------------------------
 # File type policy: what "text format" concretely means for anything
@@ -221,6 +227,204 @@ file_type_policy:
       signature_hex: "D0CF11E0A1B11AE1"
     - label: "RTF"
       signature_hex: "7B5C72746631"
+
+# ---------------------------------------------------------------------
+# Workflow lists: the two SharePoint lists (per scope, siblings to the
+# 4 lifecycle libraries — never a single global list, same reasoning
+# as why lifecycle state is a library not a folder) that implement the
+# submission/approval workflow. See
+# docs/requirements/file-submission-workflow-design.md for the full
+# state machine and data model these fields exist to support.
+#
+# THIS IS DELIBERATELY NOT metadata_columns/content_types. Workflow
+# status (PendingApproval, ReturnedForCorrection, ...) is process state
+# for the approval flow to read and write, not governance/reporting
+# metadata about a document (see that block's own comment above for why
+# there is no lifecycle-state column on the document itself). Adding a
+# "Status" field to kb_article instead of here would be exactly the
+# second-source-of-truth mistake rule 6 already avoided once.
+#
+# Permissions on both lists are hardcoded to administrator-only Full
+# Control, no consumer access at all — there's only one role with any
+# legitimate reason to see workflow state (the same population that
+# runs the approval workflow), so this isn't expressed as a per-role
+# toggle the way lifecycle_libraries.applies_to_libraries is; see
+# Get-KbExpectedWorkflowListPermissions in KbProvisioning.psm1.
+# ---------------------------------------------------------------------
+workflow_lists:
+  submissions:
+    internal_name: WorkflowSubmissions
+    display_name: "Workflow Submissions"
+    note: "Current state, one row per submission, mutable. The system of record the flow reads/writes to drive itself."
+    # Columns the FR-8b metadata-lookup Action (CLAUDE.md rule 4) is
+    # allowed to read — enforced as a genuinely separate/restricted
+    # view, never as an instruction to the agent to "only mention
+    # certain fields" (see the design note on why that's unreliable).
+    # Everything NOT in this list, especially latest_correction_comment,
+    # must stay out of the Action's reach — that field can contain
+    # candid admin feedback, the same free-text exposure risk rule 4
+    # already rejected once for a document abstract field.
+    fr8b_readable_fields: [title, suggested_scope, submitter_upn, submitted_date, status]
+    fields:
+      # 'title' is SharePoint's built-in Title field, not a new column.
+      - key: submission_id
+        display_name: "Submission Id"
+        type: Text
+        note: "Stable GUID correlation key, assigned once at Submit, never reassigned — even across a redirect. Uniqueness is a flow-level invariant; SharePoint Text columns don't enforce it natively."
+      - key: suggested_scope
+        display_name: "Suggested Scope"
+        type: Text
+        note: "CURRENT target scope path — mutated on redirect."
+      - key: original_scope
+        display_name: "Original Scope"
+        type: Text
+        note: "First-suggested scope, immutable, set once at Submit."
+      - key: status
+        display_name: "Status"
+        type: Choice
+        choices: [PendingApproval, ReturnedForCorrection, Approved, Rejected, Withdrawn, ExpiredNoResubmission]
+        required: true
+      - key: escalation_level
+        display_name: "Escalation Level"
+        type: Choice
+        choices: [None, Reminded, Stalled]
+        required: true
+      - key: submitter_upn
+        display_name: "Submitter"
+        type: PersonOrGroup
+      - key: submitter_active
+        display_name: "Submitter Active"
+        type: YesNo
+        note: "Refreshed by a periodic sweep (Graph), not real-time. Drives submitter-departure escalation."
+      - key: submitted_date
+        display_name: "Submitted Date"
+        type: DateTime
+      - key: last_action_date
+        display_name: "Last Action Date"
+        type: DateTime
+        note: "Anchor both SLA timers (admin N-day, submitter M-day) measure from."
+      - key: current_library_path
+        display_name: "Current Library Path"
+        type: Text
+        note: "Where the file physically lives right now (site + library) so the flow doesn't have to re-derive it from Status + SuggestedScope every run."
+      - key: deciding_admin_upn
+        display_name: "Deciding Admin"
+        type: PersonOrGroup
+      - key: decision_date
+        display_name: "Decision Date"
+        type: DateTime
+      - key: latest_correction_comment
+        display_name: "Latest Correction Comment"
+        type: Note
+        note: "Convenience copy of the most recent correction comment. NOT the authoritative history (that's WorkflowSubmissionHistory) and NOT FR-8b-readable — see fr8b_readable_fields above."
+      - key: redirect_count
+        display_name: "Redirect Count"
+        type: Number
+        note: "Drives the redirect-loop guard — see workflow_policy.redirect_cap."
+      - key: prior_submission_id
+        display_name: "Prior Submission Id"
+        type: Text
+        note: "Optional link when a fresh submission follows a terminal one for the same underlying content. The two remain independent workflow instances."
+
+  history:
+    internal_name: WorkflowSubmissionHistory
+    display_name: "Workflow Submission History"
+    note: "Append-only audit log, one row per event, never updated in place — the accountability record, same evidentiary posture as the access-review reports."
+    fields:
+      - key: submission_id
+        display_name: "Submission Id"
+        type: Text
+        note: "Foreign key to WorkflowSubmissions."
+      - key: event_type
+        display_name: "Event Type"
+        type: Choice
+        choices: [Submitted, Redirected, ReturnedForCorrection, Resubmitted, Approved, Rejected, Withdrawn, ReminderSent, EscalatedStalled, SubmitterDeparted, ExpiredNoResubmission, OutcomeNotificationFailed]
+        required: true
+      - key: event_date
+        display_name: "Event Date"
+        type: DateTime
+        required: true
+      - key: actor_upn
+        display_name: "Actor"
+        type: PersonOrGroup
+        note: "Null for system-generated events (ReminderSent, EscalatedStalled, SubmitterDeparted)."
+      - key: from_scope
+        display_name: "From Scope"
+        type: Text
+      - key: to_scope
+        display_name: "To Scope"
+        type: Text
+      - key: from_status
+        display_name: "From Status"
+        type: Choice
+        choices: [PendingApproval, ReturnedForCorrection, Approved, Rejected, Withdrawn, ExpiredNoResubmission]
+      - key: to_status
+        display_name: "To Status"
+        type: Choice
+        choices: [PendingApproval, ReturnedForCorrection, Approved, Rejected, Withdrawn, ExpiredNoResubmission]
+      - key: comment
+        display_name: "Comment"
+        type: Note
+        note: "Free-text content for ReturnedForCorrection/Rejected/redirect-rationale events. Never exposed to the FR-8b Action."
+      - key: detail
+        display_name: "Detail"
+        type: Note
+        note: "System detail for non-human events, e.g. a notification-failure reason."
+
+  # -------------------------------------------------------------------
+  # Audit-record retention: a DIFFERENT question from lifecycle_
+  # libraries.archive.retention above, with a DIFFERENT answer, not
+  # duplicated per-list on purpose (WorkflowSubmissions and
+  # WorkflowSubmissionHistory are two views of the same underlying
+  # events and share one retention position — see ADR 0003).
+  #
+  # Archive content is deleted young (90 days, no review) because it's
+  # SUPERSEDED — nothing is lost by removing it on schedule. These are
+  # ACCOUNTABILITY records: their entire value is retrospective, often
+  # needed well after the content they describe has already been
+  # archived or deleted. Deleting them on the same short cadence as
+  # content would destroy the proof of process right around when it's
+  # actually needed (an internal audit, a dispute, a DSAR-adjacent
+  # inquiry) — the opposite failure mode from keeping content too long.
+  # GDPR storage limitation (Art. 5(1)(e)) still applies here too,
+  # though — this is "much longer than content," not "forever."
+  #
+  # disposition_review: true is also a deliberate reversal of ADR
+  # 0002's choice for archive content: a human gets one look before
+  # 6-year-old approval evidence is purged for good, rather than fully
+  # unattended deletion. See ADR 0003's decision section for why this
+  # is the right call here and wasn't for content.
+  retention:
+    mechanism: purview_retention_label
+    trigger: label_applied_on_arrival
+    delete_after_days: 2190   # ~6 years — UNCONFIRMED placeholder pending legal/compliance sign-off, see ADR 0003
+    disposition_review: true
+
+# ---------------------------------------------------------------------
+# Workflow policy: the SLA/escalation values the approval flow reads.
+# Confirmed 2026-08-07 (see docs/requirements/file-submission-workflow-
+# design.md's "Decisions confirmed" section) except
+# escalation_decision_timeout_days, which is a new value introduced
+# only when building the actual escalation flow and NOT yet confirmed
+# the same way the others were — flagged here rather than silently
+# treated as equally settled.
+#
+# These are policy constants, not environment-specific (rule 11 still
+# applies to hostnames/environment IDs/object IDs, not to this) — they
+# belong in ia-config.yaml as the source of truth. The Power Platform
+# solution's environment variables (power-platform/solutions/
+# KnowledgeAssistant/deployment-settings.*.json) are a RUNTIME MIRROR
+# of these same values, because a running flow cannot read this git
+# file directly. Keeping the two in sync today is a manual/process
+# discipline, not an automated one — see that solution's README.
+# ---------------------------------------------------------------------
+workflow_policy:
+  admin_sla_days: 5
+  admin_sla_reminder_at_days: 3
+  submitter_correction_sla_days: 14
+  submitter_sla_reminder_at_days: 7
+  redirect_cap: 5
+  escalation_decision_timeout_days: 3   # NOT explicitly confirmed — see note above
 
 # ---------------------------------------------------------------------
 # Scopes: the ONLY hand-maintained, org-specific data in this file.
@@ -330,3 +534,9 @@ governance_rules:
     statement: "Every scope with type: team must reference a dept_code that exists as a type: department scope."
   - id: file-type-allowlist-non-empty
     statement: "file_type_policy.allowed_extensions must be non-empty, lowercase, and contain no duplicates — it is the single source of truth for both the chat-upload check (FR-10) and 14-verify-library-file-types.ps1's library-level sweep."
+  - id: workflow-lists-have-fields
+    statement: "workflow_lists.submissions and workflow_lists.history must each declare at least one field, and every field key must be unique within its list."
+  - id: workflow-policy-sla-sane
+    statement: "workflow_policy's reminder thresholds must be strictly less than their corresponding SLA (admin_sla_reminder_at_days < admin_sla_days; submitter_sla_reminder_at_days < submitter_correction_sla_days) — a reminder that fires at or after the deadline it's supposed to warn about is a configuration error, not a valid edge case."
+  - id: audit-retention-outlives-content-retention
+    statement: "workflow_lists.retention.delete_after_days must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days — an accountability record for a decision must outlive the content that decision was about, or the audit trail can't do its job. See ADR 0003."
