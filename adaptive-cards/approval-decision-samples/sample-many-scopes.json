@@ -1,0 +1,21 @@
+{
+  "submissionId": "8f14e2a1-2b3c-4d5e-9f10-000000000004",
+  "title": "Org-Wide Password Policy Summary",
+  "fileName": "password-policy-summary.txt",
+  "submitterDisplayName": "Devon Blake",
+  "submitterUpn": "devon.blake@contoso.com",
+  "suggestedScopeDisplayName": "Organisation-wide",
+  "suggestedScopePath": "org",
+  "submittedDateDisplay": "2026-08-07 08:15 UTC",
+  "itemLink": "https://contoso.sharepoint.com/sites/kb-org/PendingApproval/password-policy-summary.txt",
+  "fileExcerpt": "Minimum 14 characters, no reuse of the last 10 passwords, MFA required for all accounts. Passwords do not expire on a fixed schedule; rotation is risk-triggered only.",
+  "fileExcerptTruncated": false,
+  "administeredScopes": [
+    { "scopePath": "dept-fin", "displayName": "Finance" },
+    { "scopePath": "dept-mkt", "displayName": "Marketing" },
+    { "scopePath": "dept-eng", "displayName": "Engineering" },
+    { "scopePath": "dept-hr", "displayName": "Human Resources" },
+    { "scopePath": "dept-ops", "displayName": "Operations" }
+  ],
+  "_note": "This admin administers org + all 5 departments -- 'org' itself is excluded since it's the suggested/current scope. Exercises the compact ChoiceSet with a longer list."
+}

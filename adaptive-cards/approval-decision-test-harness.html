@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Approval decision card — test harness</title>
+<script src="https://cdn.jsdelivr.net/npm/adaptivecards@2.11.3/dist/adaptivecards.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/adaptivecards-templating@2.3.1/dist/adaptivecards-templating.min.js"></script>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; display: flex; height: 100vh; }
+  #controls { width: 320px; flex: 0 0 320px; padding: 16px; box-sizing: border-box; border-right: 1px solid #ccc; overflow-y: auto; background: #f7f7f7; }
+  #controls h1 { font-size: 16px; margin-top: 0; }
+  #controls label { display: block; margin-top: 12px; font-weight: 600; font-size: 13px; }
+  #controls select, #controls textarea { width: 100%; box-sizing: border-box; margin-top: 4px; font-family: inherit; }
+  #controls textarea { height: 220px; font-family: Consolas, monospace; font-size: 12px; }
+  #controls button { margin-top: 10px; padding: 6px 12px; cursor: pointer; }
+  #status { margin-top: 10px; font-size: 12px; white-space: pre-wrap; }
+  #status.error { color: #b00020; }
+  #status.ok { color: #0a7a0a; }
+  #cardPane { flex: 1 1 auto; padding: 24px; overflow-y: auto; }
+  #cardHost { max-width: 420px; border: 1px solid #ddd; border-radius: 6px; padding: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  #resultPane { margin-top: 24px; max-width: 700px; }
+  #resultPane h2 { font-size: 14px; }
+  #resultPane pre { background: #1e1e1e; color: #d4d4d4; padding: 12px; border-radius: 4px; overflow-x: auto; font-size: 12px; }
+  #expandedJsonDetails summary { cursor: pointer; font-size: 13px; margin-top: 20px; }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <h1>Approval decision card — test harness</h1>
+  <p style="font-size:12px; color:#555;">
+    Renders <code>approval-decision-card.template.json</code> expanded against a sample payload, using the official
+    AdaptiveCards + AdaptiveCards.Templating SDKs (loaded from jsdelivr — this page needs internet access and must be
+    served over HTTP, not opened as a local <code>file://</code> page, or the <code>fetch()</code> calls below will be
+    blocked by the browser). From <code>adaptive-cards/</code>, run:
+    <br><code>python -m http.server 8000</code>
+    <br>then open <code>http://localhost:8000/approval-decision-test-harness.html</code>.
+  </p>
+
+  <label for="sampleSelect">Sample payload</label>
+  <select id="sampleSelect">
+    <option value="approval-decision-samples/sample-basic.json">sample-basic — 2 other administered scopes</option>
+    <option value="approval-decision-samples/sample-truncated-preview.json">sample-truncated-preview — long file, truncated excerpt</option>
+    <option value="approval-decision-samples/sample-no-other-scopes.json">sample-no-other-scopes — Redirect action hidden</option>
+    <option value="approval-decision-samples/sample-many-scopes.json">sample-many-scopes — 5 administered scopes</option>
+    <option value="__custom__">(edit payload below)</option>
+  </select>
+
+  <label for="payloadEditor">Payload JSON (editable — pick "(edit payload below)" above to use this instead of a sample file)</label>
+  <textarea id="payloadEditor" spellcheck="false"></textarea>
+
+  <button id="renderBtn">Render card</button>
+  <div id="status"></div>
+</div>
+
+<div id="cardPane">
+  <div id="cardHost"><em>Pick a sample and click "Render card."</em></div>
+
+  <div id="resultPane" style="display:none;">
+    <h2>Last submitted action payload</h2>
+    <p style="font-size:12px; color:#555;">
+      This is exactly what a bot backend / Power Automate flow would receive from <code>Action.Submit</code> —
+      the button's own <code>data</code> merged with whatever the user typed/selected in that same top-level card
+      or, for Redirect / Return for correction, the revealed <code>Action.ShowCard</code> sub-card. Use this to
+      confirm each button sends the right shape (e.g. <code>Redirect</code> always includes <code>redirectScope</code>,
+      <code>ReturnForCorrection</code> always includes <code>correctionComment</code>) before wiring a real backend to it.
+    </p>
+    <pre id="resultJson"></pre>
+  </div>
+
+  <details id="expandedJsonDetails">
+    <summary>Expanded card JSON (template + payload merged, before AdaptiveCards renders it)</summary>
+    <pre id="expandedJson"></pre>
+  </details>
+</div>
+
+<script>
+  const TEMPLATE_URL = 'approval-decision-card.template.json';
+  const sampleSelect = document.getElementById('sampleSelect');
+  const payloadEditor = document.getElementById('payloadEditor');
+  const statusEl = document.getElementById('status');
+  const cardHost = document.getElementById('cardHost');
+  const resultPane = document.getElementById('resultPane');
+  const resultJson = document.getElementById('resultJson');
+  const expandedJson = document.getElementById('expandedJson');
+
+  function setStatus(message, kind) {
+    statusEl.textContent = message;
+    statusEl.className = kind || '';
+  }
+
+  async function loadSampleIntoEditor() {
+    const value = sampleSelect.value;
+    if (value === '__custom__') return;
+    const res = await fetch(value);
+    if (!res.ok) throw new Error(`Could not fetch ${value}: HTTP ${res.status}`);
+    const text = await res.text();
+    payloadEditor.value = text;
+  }
+
+  async function renderCard() {
+    resultPane.style.display = 'none';
+    resultJson.textContent = '';
+    try {
+      const templateRes = await fetch(TEMPLATE_URL);
+      if (!templateRes.ok) throw new Error(`Could not fetch ${TEMPLATE_URL}: HTTP ${templateRes.status}`);
+      const templatePayload = await templateRes.json();
+
+      let dataPayload;
+      try {
+        dataPayload = JSON.parse(payloadEditor.value);
+      } catch (parseErr) {
+        throw new Error('Payload JSON is not valid: ' + parseErr.message);
+      }
+
+      const template = new ACData.Template(templatePayload);
+      const cardJson = template.expand({ $root: dataPayload });
+      expandedJson.textContent = JSON.stringify(cardJson, null, 2);
+
+      const adaptiveCard = new AdaptiveCards.AdaptiveCard();
+      adaptiveCard.hostConfig = new AdaptiveCards.HostConfig({});
+      adaptiveCard.parse(cardJson);
+      adaptiveCard.onExecuteAction = function (action) {
+        const submitted = (action && action.data) ? action.data : {};
+        resultPane.style.display = 'block';
+        resultJson.textContent = JSON.stringify(submitted, null, 2);
+      };
+
+      cardHost.innerHTML = '';
+      const rendered = adaptiveCard.render();
+      cardHost.appendChild(rendered);
+
+      setStatus('Rendered OK. Click Approve/Reject/Redirect/Return for correction below to see the submitted payload.', 'ok');
+    } catch (err) {
+      cardHost.innerHTML = '';
+      setStatus('ERROR: ' + err.message, 'error');
+      console.error(err);
+    }
+  }
+
+  sampleSelect.addEventListener('change', async () => {
+    try {
+      await loadSampleIntoEditor();
+      setStatus('Sample loaded into the payload editor. Click "Render card."', '');
+    } catch (err) {
+      setStatus('ERROR loading sample: ' + err.message, 'error');
+    }
+  });
+
+  document.getElementById('renderBtn').addEventListener('click', renderCard);
+
+  // Auto-load the first sample and render on page open, so the harness
+  // shows something immediately rather than a blank pane.
+  (async () => {
+    try {
+      await loadSampleIntoEditor();
+      await renderCard();
+    } catch (err) {
+      setStatus('ERROR on initial load: ' + err.message, 'error');
+    }
+  })();
+</script>
+
+</body>
+</html>

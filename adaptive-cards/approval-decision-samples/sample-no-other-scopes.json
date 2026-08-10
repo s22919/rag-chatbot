@@ -1,0 +1,15 @@
+{
+  "submissionId": "8f14e2a1-2b3c-4d5e-9f10-000000000003",
+  "title": "Facilities Badge Request Process",
+  "fileName": "badge-request-process.txt",
+  "submitterDisplayName": "Priya Sharma",
+  "submitterUpn": "priya.sharma@contoso.com",
+  "suggestedScopeDisplayName": "Operations / Facilities",
+  "suggestedScopePath": "team-ops-facilities",
+  "submittedDateDisplay": "2026-08-06 16:47 UTC",
+  "itemLink": "https://contoso.sharepoint.com/sites/kb-team-ops-facilities/PendingApproval/badge-request-process.txt",
+  "fileExcerpt": "New employees receive a temporary badge on day one. Permanent badges are issued by Facilities within 5 business days once photo ID has been verified by the hiring manager.",
+  "fileExcerptTruncated": false,
+  "administeredScopes": [],
+  "_note": "This recipient administers ONLY team-ops-facilities (the suggested scope itself) -- exercises the Redirect action's $when hiding it entirely rather than showing an empty picker."
+}

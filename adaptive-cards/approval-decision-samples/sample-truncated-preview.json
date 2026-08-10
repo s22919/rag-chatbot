@@ -1,0 +1,18 @@
+{
+  "submissionId": "8f14e2a1-2b3c-4d5e-9f10-000000000002",
+  "title": "Platform Incident Postmortem Template",
+  "fileName": "postmortem-template.md",
+  "submitterDisplayName": "Marcus Chen",
+  "submitterUpn": "marcus.chen@contoso.com",
+  "suggestedScopeDisplayName": "Engineering / Platform",
+  "suggestedScopePath": "team-eng-plat",
+  "submittedDateDisplay": "2026-08-06 09:03 UTC",
+  "itemLink": "https://contoso.sharepoint.com/sites/kb-team-eng-plat/PendingApproval/postmortem-template.md",
+  "fileExcerpt": "# Incident Postmortem Template\n\n## Summary\nOne-paragraph summary of what happened, customer impact, and duration.\n\n## Timeline\nUTC timestamps for detection, escalation, mitigation, and resolution.\n\n## Root cause\nWhat actually broke, not just what triggered the alert...",
+  "fileExcerptTruncated": true,
+  "administeredScopes": [
+    { "scopePath": "team-eng-appsec", "displayName": "Engineering / AppSec" },
+    { "scopePath": "team-eng-data", "displayName": "Engineering / Data" },
+    { "scopePath": "team-eng-qa", "displayName": "Engineering / QA" }
+  ]
+}

@@ -1,0 +1,143 @@
+{
+  "type": "AdaptiveCard",
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "version": "1.5",
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "Submission awaiting your decision",
+      "weight": "Bolder",
+      "size": "Medium",
+      "wrap": true
+    },
+    {
+      "type": "TextBlock",
+      "text": "${title}",
+      "size": "Small",
+      "isSubtle": true,
+      "wrap": true,
+      "spacing": "None"
+    },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Submitter", "value": "${submitterDisplayName} (${submitterUpn})" },
+        { "title": "File name", "value": "${fileName}" },
+        { "title": "Suggested destination", "value": "${suggestedScopeDisplayName}" },
+        { "title": "Submitted", "value": "${submittedDateDisplay}" }
+      ]
+    },
+    {
+      "type": "TextBlock",
+      "text": "Preview",
+      "weight": "Bolder",
+      "size": "Small",
+      "spacing": "Medium"
+    },
+    {
+      "type": "Container",
+      "style": "emphasis",
+      "items": [
+        {
+          "type": "TextBlock",
+          "text": "${fileExcerpt}",
+          "wrap": true,
+          "fontType": "Monospace",
+          "size": "Small",
+          "maxLines": 10
+        },
+        {
+          "type": "TextBlock",
+          "text": "Preview truncated — open the file to see the full contents.",
+          "isSubtle": true,
+          "size": "Small",
+          "wrap": true,
+          "$when": "${fileExcerptTruncated}"
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action.OpenUrl",
+      "title": "Open file",
+      "url": "${itemLink}"
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Approve",
+      "style": "positive",
+      "data": { "action": "Approve", "submissionId": "${submissionId}" }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Reject",
+      "style": "destructive",
+      "data": { "action": "Reject", "submissionId": "${submissionId}" }
+    },
+    {
+      "type": "Action.ShowCard",
+      "title": "Redirect",
+      "$when": "${count(administeredScopes) > 0}",
+      "card": {
+        "type": "AdaptiveCard",
+        "body": [
+          {
+            "type": "TextBlock",
+            "text": "Redirect to a different scope you administer:",
+            "wrap": true,
+            "size": "Small"
+          },
+          {
+            "type": "Input.ChoiceSet",
+            "id": "redirectScope",
+            "label": "Destination scope",
+            "isRequired": true,
+            "errorMessage": "Choose a destination scope.",
+            "style": "compact",
+            "placeholder": "Select a scope",
+            "choices": [
+              {
+                "$data": "${administeredScopes}",
+                "title": "${displayName}",
+                "value": "${scopePath}"
+              }
+            ]
+          }
+        ],
+        "actions": [
+          {
+            "type": "Action.Submit",
+            "title": "Confirm redirect",
+            "data": { "action": "Redirect", "submissionId": "${submissionId}" }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Action.ShowCard",
+      "title": "Return for correction",
+      "card": {
+        "type": "AdaptiveCard",
+        "body": [
+          {
+            "type": "Input.Text",
+            "id": "correctionComment",
+            "label": "What needs to change?",
+            "isMultiline": true,
+            "isRequired": true,
+            "errorMessage": "A comment is required so the submitter knows what to fix.",
+            "placeholder": "Describe the correction needed..."
+          }
+        ],
+        "actions": [
+          {
+            "type": "Action.Submit",
+            "title": "Confirm return for correction",
+            "data": { "action": "ReturnForCorrection", "submissionId": "${submissionId}" }
+          }
+        ]
+      }
+    }
+  ]
+}

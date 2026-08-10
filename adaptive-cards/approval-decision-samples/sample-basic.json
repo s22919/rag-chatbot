@@ -1,0 +1,17 @@
+{
+  "submissionId": "8f14e2a1-2b3c-4d5e-9f10-000000000001",
+  "title": "Expense Report Approval Process",
+  "fileName": "expense-approval-process.txt",
+  "submitterDisplayName": "Alicja Nowak",
+  "submitterUpn": "alicja.nowak@contoso.com",
+  "suggestedScopeDisplayName": "Finance / Accounts Payable",
+  "suggestedScopePath": "team-fin-ap",
+  "submittedDateDisplay": "2026-08-05 14:22 UTC",
+  "itemLink": "https://contoso.sharepoint.com/sites/kb-team-fin-ap/PendingApproval/expense-approval-process.txt",
+  "fileExcerpt": "All expense reports over $500 require manager sign-off before submission to Accounts Payable. Reports must include original receipts scanned as PDF attachments, a cost-center code, and a one-line business justification. Reimbursement is processed within 10 business days of approval.",
+  "fileExcerptTruncated": false,
+  "administeredScopes": [
+    { "scopePath": "dept-fin", "displayName": "Finance" },
+    { "scopePath": "team-fin-fpna", "displayName": "Finance / FP&A" }
+  ]
+}
