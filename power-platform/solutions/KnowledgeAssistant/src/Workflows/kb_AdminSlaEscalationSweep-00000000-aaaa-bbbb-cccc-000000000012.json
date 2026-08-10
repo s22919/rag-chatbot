@@ -1,0 +1,237 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "kb_SharedSharePointOnline": {
+        "connectionName": "kb_SharedSharePointOnline",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedAzureAD": {
+        "connectionName": "kb_SharedAzureAD",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_azuread",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedTeams": {
+        "connectionName": "kb_SharedTeams",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_teams",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedCommonDataService": {
+        "connectionName": "kb_SharedCommonDataService",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+        "tier": "NotSpecified"
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": { "defaultValue": {}, "type": "Object" }
+      },
+      "triggers": {
+        "Daily_Recurrence": {
+          "type": "Recurrence",
+          "recurrence": { "frequency": "Day", "interval": 1, "startTime": "2026-01-01T06:00:00Z", "timeZone": "UTC" },
+          "description": "This is the N-day admin-response SLA sweep -- reminder, then Stalled, NEVER an auto-decision. See docs/requirements/file-submission-workflow-design.md, 'No admin responds within N days': auto-approving/rejecting on timeout would silently skip the review gate this whole design exists to provide."
+        }
+      },
+      "actions": {
+        "Get_WorkflowPolicy": {
+          "type": "OpenApiConnection",
+          "description": "UNVERIFIED shape -- see kb_SubmissionIntakeOrResubmit's Get_WorkflowPolicy_And_ScopeConfig action and the solution README for the same caveat, applied here to kb_ScopeSiteConfigJson, kb_AdminSlaDays, kb_AdminSlaReminderAtDays.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedCommonDataService", "operationId": "ListRecords", "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps" },
+            "parameters": {
+              "entityName": "environmentvariabledefinitions",
+              "$filter": "schemaname eq 'kb_ScopeSiteConfigJson' or schemaname eq 'kb_AdminSlaDays' or schemaname eq 'kb_AdminSlaReminderAtDays'",
+              "$expand": "environmentvariabledefinition_environmentvariablevalue($select=value)"
+            }
+          },
+          "runAfter": {}
+        },
+        "Parse_ScopeSiteConfig": {
+          "type": "ParseJson",
+          "inputs": {
+            "content": "@first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_ScopeSiteConfigJson')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value']",
+            "schema": {
+              "type": "array",
+              "items": { "type": "object", "properties": { "scopePath": { "type": "string" }, "siteUrl": { "type": "string" }, "administratorGroupId": { "type": "string" } } }
+            }
+          },
+          "runAfter": { "Get_WorkflowPolicy": ["Succeeded"] }
+        },
+        "Compose_AdminSlaDays": {
+          "type": "Compose",
+          "inputs": "@int(first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_AdminSlaDays')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value'])",
+          "runAfter": { "Parse_ScopeSiteConfig": ["Succeeded"] }
+        },
+        "Compose_AdminSlaReminderAtDays": {
+          "type": "Compose",
+          "inputs": "@int(first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_AdminSlaReminderAtDays')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value'])",
+          "runAfter": { "Compose_AdminSlaDays": ["Succeeded"] }
+        },
+        "Apply_to_each_Scope": {
+          "type": "Foreach",
+          "foreach": "@body('Parse_ScopeSiteConfig')",
+          "runAfter": { "Compose_AdminSlaReminderAtDays": ["Succeeded"] },
+          "actions": {
+            "Get_Pending_Items_For_Scope": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "GetItems", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": { "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}", "table": "WorkflowSubmissions", "$filter": "Status eq 'PendingApproval'" }
+              },
+              "runAfter": {}
+            },
+            "Apply_to_each_PendingItem": {
+              "type": "Foreach",
+              "foreach": "@body('Get_Pending_Items_For_Scope')?['value']",
+              "runAfter": { "Get_Pending_Items_For_Scope": ["Succeeded"] },
+              "actions": {
+                "Compose_DaysSinceLastAction": {
+                  "type": "Compose",
+                  "inputs": "@div(sub(ticks(utcNow()), ticks(items('Apply_to_each_PendingItem')?['LastActionDate'])), 864000000000)",
+                  "runAfter": {}
+                },
+                "Condition_Breach_Stalled": {
+                  "type": "If",
+                  "expression": { "and": [ { "greaterOrEquals": [ "@outputs('Compose_DaysSinceLastAction')", "@outputs('Compose_AdminSlaDays')" ] }, { "not": { "equals": [ "@items('Apply_to_each_PendingItem')?['EscalationLevel']", "Stalled" ] } } ] },
+                  "runAfter": { "Compose_DaysSinceLastAction": ["Succeeded"] },
+                  "actions": {
+                    "Update_EscalationLevel_Stalled": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}",
+                          "table": "WorkflowSubmissions",
+                          "id": "@{items('Apply_to_each_PendingItem')?['ID']}",
+                          "item": { "EscalationLevel": "Stalled" }
+                        }
+                      },
+                      "description": "Status stays PendingApproval -- Stalled is a visibility flag, never an auto-decision. Surfaced to a wider audience than just this scope via 15-detect-drift.ps1-style periodic reporting (not built by this flow) -- see design doc 'Relationship to existing scheduled controls'.",
+                      "runAfter": {}
+                    },
+                    "Create_History_EscalatedStalled": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}",
+                          "table": "WorkflowSubmissionHistory",
+                          "item": {
+                            "SubmissionId": "@{items('Apply_to_each_PendingItem')?['SubmissionId']}",
+                            "EventType": "EscalatedStalled",
+                            "EventDate": "@utcNow()",
+                            "Detail": "@{concat('No admin response after ', string(outputs('Compose_DaysSinceLastAction')), ' day(s) (SLA: ', string(outputs('Compose_AdminSlaDays')), ').')}"
+                          }
+                        }
+                      },
+                      "runAfter": { "Update_EscalationLevel_Stalled": ["Succeeded"] }
+                    },
+                    "Get_Admin_Group_Members_For_Stall_Notice": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedAzureAD", "operationId": "ListGroupMembers", "apiId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+                        "parameters": { "groupId": "@{items('Apply_to_each_Scope')?['administratorGroupId']}" }
+                      },
+                      "runAfter": { "Create_History_EscalatedStalled": ["Succeeded"] }
+                    },
+                    "Apply_to_each_Admin_Notify_Stalled": {
+                      "type": "Foreach",
+                      "foreach": "@body('Get_Admin_Group_Members_For_Stall_Notice')?['value']",
+                      "runAfter": { "Get_Admin_Group_Members_For_Stall_Notice": ["Succeeded"] },
+                      "actions": {
+                        "Notify_Admin_Stalled": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                            "parameters": {
+                              "recipient": "@{items('Apply_to_each_Admin_Notify_Stalled')?['mail']}",
+                              "messageBody": "@{concat('STALLED: \"', items('Apply_to_each_PendingItem')?['Title'], '\" has had no decision for ', string(outputs('Compose_DaysSinceLastAction')), ' days. Please review.')}"
+                            }
+                          },
+                          "runAfter": {},
+                          "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                        }
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Condition_Breach_Reminder": {
+                        "type": "If",
+                        "expression": { "and": [ { "greaterOrEquals": [ "@outputs('Compose_DaysSinceLastAction')", "@outputs('Compose_AdminSlaReminderAtDays')" ] }, { "equals": [ "@items('Apply_to_each_PendingItem')?['EscalationLevel']", "None" ] } ] },
+                        "runAfter": {},
+                        "actions": {
+                          "Update_EscalationLevel_Reminded": {
+                            "type": "OpenApiConnection",
+                            "inputs": {
+                              "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                              "parameters": {
+                                "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}",
+                                "table": "WorkflowSubmissions",
+                                "id": "@{items('Apply_to_each_PendingItem')?['ID']}",
+                                "item": { "EscalationLevel": "Reminded" }
+                              }
+                            },
+                            "runAfter": {}
+                          },
+                          "Create_History_ReminderSent": {
+                            "type": "OpenApiConnection",
+                            "inputs": {
+                              "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                              "parameters": {
+                                "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}",
+                                "table": "WorkflowSubmissionHistory",
+                                "item": { "SubmissionId": "@{items('Apply_to_each_PendingItem')?['SubmissionId']}", "EventType": "ReminderSent", "EventDate": "@utcNow()" }
+                              }
+                            },
+                            "runAfter": { "Update_EscalationLevel_Reminded": ["Succeeded"] }
+                          },
+                          "Get_Admin_Group_Members_For_Reminder": {
+                            "type": "OpenApiConnection",
+                            "inputs": {
+                              "host": { "connectionName": "kb_SharedAzureAD", "operationId": "ListGroupMembers", "apiId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+                              "parameters": { "groupId": "@{items('Apply_to_each_Scope')?['administratorGroupId']}" }
+                            },
+                            "runAfter": { "Create_History_ReminderSent": ["Succeeded"] }
+                          },
+                          "Apply_to_each_Admin_Notify_Reminder": {
+                            "type": "Foreach",
+                            "foreach": "@body('Get_Admin_Group_Members_For_Reminder')?['value']",
+                            "runAfter": { "Get_Admin_Group_Members_For_Reminder": ["Succeeded"] },
+                            "actions": {
+                              "Notify_Admin_Reminder": {
+                                "type": "OpenApiConnection",
+                                "inputs": {
+                                  "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                                  "parameters": {
+                                    "recipient": "@{items('Apply_to_each_Admin_Notify_Reminder')?['mail']}",
+                                    "messageBody": "@{concat('Reminder: \"', items('Apply_to_each_PendingItem')?['Title'], '\" has been awaiting a decision for ', string(outputs('Compose_DaysSinceLastAction')), ' days.')}"
+                                  }
+                                },
+                                "runAfter": {},
+                                "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "outputs": {}
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

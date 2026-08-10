@@ -1,0 +1,235 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "kb_SharedSharePointOnline": {
+        "connectionName": "kb_SharedSharePointOnline",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedAzureAD": {
+        "connectionName": "kb_SharedAzureAD",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_azuread",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedTeams": {
+        "connectionName": "kb_SharedTeams",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_teams",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedCommonDataService": {
+        "connectionName": "kb_SharedCommonDataService",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+        "tier": "NotSpecified"
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": { "defaultValue": {}, "type": "Object" }
+      },
+      "description": "This is the M-day submitter-correction SLA sweep, AND the submitter-departure detector (design doc: 'no admin responds' has a symmetric submitter-side counterpart; 'submitter leaves the company' while ReturnedForCorrection). Both triggers hand off to the SAME kb_EscalationDecision child flow for the actual 3-way human decision -- see that flow.",
+      "triggers": {
+        "Daily_Recurrence": {
+          "type": "Recurrence",
+          "recurrence": { "frequency": "Day", "interval": 1, "startTime": "2026-01-01T06:30:00Z", "timeZone": "UTC" }
+        }
+      },
+      "actions": {
+        "Get_WorkflowPolicy": {
+          "type": "OpenApiConnection",
+          "description": "UNVERIFIED shape -- see kb_SubmissionIntakeOrResubmit's equivalent action and the solution README.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedCommonDataService", "operationId": "ListRecords", "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps" },
+            "parameters": {
+              "entityName": "environmentvariabledefinitions",
+              "$filter": "schemaname eq 'kb_ScopeSiteConfigJson' or schemaname eq 'kb_SubmitterCorrectionSlaDays' or schemaname eq 'kb_SubmitterSlaReminderAtDays' or schemaname eq 'kb_EscalationDecisionTimeoutDays'",
+              "$expand": "environmentvariabledefinition_environmentvariablevalue($select=value)"
+            }
+          },
+          "runAfter": {}
+        },
+        "Parse_ScopeSiteConfig": {
+          "type": "ParseJson",
+          "inputs": {
+            "content": "@first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_ScopeSiteConfigJson')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value']",
+            "schema": { "type": "array", "items": { "type": "object", "properties": { "scopePath": { "type": "string" }, "siteUrl": { "type": "string" }, "administratorGroupId": { "type": "string" } } } }
+          },
+          "runAfter": { "Get_WorkflowPolicy": ["Succeeded"] }
+        },
+        "Compose_SubmitterCorrectionSlaDays": {
+          "type": "Compose",
+          "inputs": "@int(first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_SubmitterCorrectionSlaDays')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value'])",
+          "runAfter": { "Parse_ScopeSiteConfig": ["Succeeded"] }
+        },
+        "Compose_SubmitterSlaReminderAtDays": {
+          "type": "Compose",
+          "inputs": "@int(first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_SubmitterSlaReminderAtDays')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value'])",
+          "runAfter": { "Compose_SubmitterCorrectionSlaDays": ["Succeeded"] }
+        },
+        "Compose_EscalationDecisionTimeoutDays": {
+          "type": "Compose",
+          "inputs": "@int(first(filter(outputs('Get_WorkflowPolicy')?['body/value'], d => equals(d?['schemaname'], 'kb_EscalationDecisionTimeoutDays')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value'])",
+          "runAfter": { "Compose_SubmitterSlaReminderAtDays": ["Succeeded"] }
+        },
+        "Apply_to_each_Scope": {
+          "type": "Foreach",
+          "foreach": "@body('Parse_ScopeSiteConfig')",
+          "runAfter": { "Compose_EscalationDecisionTimeoutDays": ["Succeeded"] },
+          "actions": {
+            "Get_ReturnedForCorrection_Items": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "GetItems", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": { "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}", "table": "WorkflowSubmissions", "$filter": "Status eq 'ReturnedForCorrection'" }
+              },
+              "runAfter": {}
+            },
+            "Apply_to_each_ReturnedItem": {
+              "type": "Foreach",
+              "foreach": "@body('Get_ReturnedForCorrection_Items')?['value']",
+              "runAfter": { "Get_ReturnedForCorrection_Items": ["Succeeded"] },
+              "actions": {
+                "Try_Get_Submitter_Account_Status": {
+                  "type": "OpenApiConnection",
+                  "description": "UNVERIFIED: modeled on the Azure AD connector's GetUser action exposing accountEnabled. If your installed connector doesn't expose it directly, an HTTP action against Microsoft Graph's /users/{id}?$select=accountEnabled is the documented fallback -- see solution README.",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedAzureAD", "operationId": "GetUser", "apiId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+                    "parameters": { "userId": "@{items('Apply_to_each_ReturnedItem')?['SubmitterUpn']}" }
+                  },
+                  "runAfter": {},
+                  "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                },
+                "Compose_SubmitterNowActive": {
+                  "type": "Compose",
+                  "inputs": "@coalesce(body('Try_Get_Submitter_Account_Status')?['accountEnabled'], items('Apply_to_each_ReturnedItem')?['SubmitterActive'])",
+                  "description": "Falls back to the item's existing SubmitterActive value if the lookup itself failed (e.g. the account was deleted outright, not just disabled, and GetUser 404s) -- a lookup failure should not be silently read as 'still active.' See Condition_Departed_Just_Now below, which treats a failed lookup the same as accountEnabled=false.",
+                  "runAfter": { "Try_Get_Submitter_Account_Status": ["Succeeded", "Failed", "TimedOut"] }
+                },
+                "Condition_Departed_Just_Now": {
+                  "type": "If",
+                  "expression": { "and": [ { "equals": [ "@items('Apply_to_each_ReturnedItem')?['SubmitterActive']", true ] }, { "or": [ { "equals": [ "@outputs('Compose_SubmitterNowActive')", false ] }, { "equals": [ "@outputs('Try_Get_Submitter_Account_Status')?['statusCode']", 404 ] } ] } ] },
+                  "description": "Fires ONLY on the transition (was active, now isn't) -- an already-known-departed submitter doesn't re-trigger escalation every single day.",
+                  "runAfter": { "Compose_SubmitterNowActive": ["Succeeded"] },
+                  "actions": {
+                    "Update_SubmitterActive_False": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": { "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}", "table": "WorkflowSubmissions", "id": "@{items('Apply_to_each_ReturnedItem')?['ID']}", "item": { "SubmitterActive": false } }
+                      },
+                      "runAfter": {}
+                    },
+                    "Create_History_SubmitterDeparted": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": { "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}", "table": "WorkflowSubmissionHistory", "item": { "SubmissionId": "@{items('Apply_to_each_ReturnedItem')?['SubmissionId']}", "EventType": "SubmitterDeparted", "EventDate": "@utcNow()", "Detail": "Detected via scheduled Entra check -- not real-time. See design doc, submitter-departure detection latency." } }
+                      },
+                      "runAfter": { "Update_SubmitterActive_False": ["Succeeded"] }
+                    },
+                    "Call_EscalationDecision_SubmitterDeparted": {
+                      "type": "Workflow",
+                      "description": "UNVERIFIED action shape for a solution-aware child-flow call -- see solution README, 'least-confident part of this whole solution.' Skips the SLA timer entirely (unlike Case_SlaBreach below) since waiting serves no purpose once nobody can resubmit -- see design doc.",
+                      "inputs": {
+                        "host": { "workflowReferenceName": "kb_EscalationDecision-00000000-aaaa-bbbb-cccc-000000000014" },
+                        "body": {
+                          "submissionId": "@{items('Apply_to_each_ReturnedItem')?['SubmissionId']}",
+                          "siteUrl": "@{items('Apply_to_each_Scope')?['siteUrl']}",
+                          "administratorGroupId": "@{items('Apply_to_each_Scope')?['administratorGroupId']}",
+                          "title": "@{items('Apply_to_each_ReturnedItem')?['Title']}",
+                          "submitterUpn": "@{items('Apply_to_each_ReturnedItem')?['SubmitterUpn']}",
+                          "currentLibraryPath": "@{items('Apply_to_each_ReturnedItem')?['CurrentLibraryPath']}",
+                          "fileName": "@{last(split(items('Apply_to_each_ReturnedItem')?['CurrentLibraryPath'], '/'))}",
+                          "reason": "SubmitterDeparted",
+                          "timeoutDays": "@{outputs('Compose_EscalationDecisionTimeoutDays')}"
+                        }
+                      },
+                      "runAfter": { "Create_History_SubmitterDeparted": ["Succeeded"] }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Compose_DaysSinceLastAction": {
+                        "type": "Compose",
+                        "inputs": "@div(sub(ticks(utcNow()), ticks(items('Apply_to_each_ReturnedItem')?['LastActionDate'])), 864000000000)",
+                        "runAfter": {}
+                      },
+                      "Condition_Correction_Sla_Breach": {
+                        "type": "If",
+                        "expression": { "greaterOrEquals": [ "@outputs('Compose_DaysSinceLastAction')", "@outputs('Compose_SubmitterCorrectionSlaDays')" ] },
+                        "runAfter": { "Compose_DaysSinceLastAction": ["Succeeded"] },
+                        "actions": {
+                          "Call_EscalationDecision_SlaBreach": {
+                            "type": "Workflow",
+                            "inputs": {
+                              "host": { "workflowReferenceName": "kb_EscalationDecision-00000000-aaaa-bbbb-cccc-000000000014" },
+                              "body": {
+                                "submissionId": "@{items('Apply_to_each_ReturnedItem')?['SubmissionId']}",
+                                "siteUrl": "@{items('Apply_to_each_Scope')?['siteUrl']}",
+                                "administratorGroupId": "@{items('Apply_to_each_Scope')?['administratorGroupId']}",
+                                "title": "@{items('Apply_to_each_ReturnedItem')?['Title']}",
+                                "submitterUpn": "@{items('Apply_to_each_ReturnedItem')?['SubmitterUpn']}",
+                                "currentLibraryPath": "@{items('Apply_to_each_ReturnedItem')?['CurrentLibraryPath']}",
+                                "fileName": "@{last(split(items('Apply_to_each_ReturnedItem')?['CurrentLibraryPath'], '/'))}",
+                                "reason": "SlaBreach",
+                                "timeoutDays": "@{outputs('Compose_EscalationDecisionTimeoutDays')}"
+                              }
+                            },
+                            "runAfter": {}
+                          }
+                        },
+                        "else": {
+                          "actions": {
+                            "Condition_Correction_Reminder_Due": {
+                              "type": "If",
+                              "expression": { "and": [ { "greaterOrEquals": [ "@outputs('Compose_DaysSinceLastAction')", "@outputs('Compose_SubmitterSlaReminderAtDays')" ] }, { "equals": [ "@items('Apply_to_each_ReturnedItem')?['EscalationLevel']", "None" ] } ] },
+                              "runAfter": {},
+                              "actions": {
+                                "Update_EscalationLevel_Reminded_Submitter": {
+                                  "type": "OpenApiConnection",
+                                  "inputs": {
+                                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                                    "parameters": { "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}", "table": "WorkflowSubmissions", "id": "@{items('Apply_to_each_ReturnedItem')?['ID']}", "item": { "EscalationLevel": "Reminded" } }
+                                  },
+                                  "runAfter": {}
+                                },
+                                "Create_History_ReminderSent_Submitter": {
+                                  "type": "OpenApiConnection",
+                                  "inputs": {
+                                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                                    "parameters": { "dataset": "@{items('Apply_to_each_Scope')?['siteUrl']}", "table": "WorkflowSubmissionHistory", "item": { "SubmissionId": "@{items('Apply_to_each_ReturnedItem')?['SubmissionId']}", "EventType": "ReminderSent", "EventDate": "@utcNow()" } }
+                                  },
+                                  "runAfter": { "Update_EscalationLevel_Reminded_Submitter": ["Succeeded"] }
+                                },
+                                "Try_Notify_Submitter_Reminder": {
+                                  "type": "OpenApiConnection",
+                                  "inputs": {
+                                    "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                                    "parameters": { "recipient": "@{items('Apply_to_each_ReturnedItem')?['SubmitterUpn']}", "messageBody": "@{concat('Reminder: \"', items('Apply_to_each_ReturnedItem')?['Title'], '\" is still awaiting your correction: ', items('Apply_to_each_ReturnedItem')?['LatestCorrectionComment'])}" }
+                                  },
+                                  "runAfter": { "Create_History_ReminderSent_Submitter": ["Succeeded"] },
+                                  "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "outputs": {}
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

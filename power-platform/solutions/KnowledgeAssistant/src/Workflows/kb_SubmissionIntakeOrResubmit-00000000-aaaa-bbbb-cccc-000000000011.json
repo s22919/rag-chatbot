@@ -1,0 +1,687 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "kb_SharedSharePointOnline": {
+        "connectionName": "kb_SharedSharePointOnline",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedApprovals": {
+        "connectionName": "kb_SharedApprovals",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_approvals",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedAzureAD": {
+        "connectionName": "kb_SharedAzureAD",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_azuread",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedCommonDataService": {
+        "connectionName": "kb_SharedCommonDataService",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+        "tier": "NotSpecified"
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": { "defaultValue": {}, "type": "Object" }
+      },
+      "triggers": {
+        "manual": {
+          "type": "Request",
+          "kind": "PowerApp",
+          "inputs": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "submissionId": { "type": "string", "description": "Blank for a fresh submission. Provided (an existing SubmissionId) for a resubmission after correction -- see docs/requirements/file-submission-workflow-design.md, 'Reopening a closed item' vs. resubmission." },
+                "title": { "type": "string" },
+                "suggestedScope": { "type": "string", "description": "Scope path, e.g. 'team-eng-plat'. Constrained upstream to a real ia-config.yaml scope by the Copilot Studio Topic's picker -- this flow still validates it (Get_Scope_Config's EmptyArray check) rather than trusting the caller." },
+                "fileName": { "type": "string" },
+                "fileContentBase64": { "type": "string" },
+                "submitterUpn": { "type": "string" }
+              },
+              "required": ["title", "suggestedScope", "fileName", "fileContentBase64", "submitterUpn"]
+            }
+          }
+        }
+      },
+      "actions": {
+        "Initialize_RedirectCount": {
+          "type": "InitializeVariable",
+          "inputs": { "variables": [ { "name": "RedirectCount", "type": "integer", "value": 0 } ] },
+          "runAfter": {}
+        },
+        "Initialize_CurrentScope": {
+          "type": "InitializeVariable",
+          "inputs": { "variables": [ { "name": "CurrentScope", "type": "string", "value": "@triggerBody()?['suggestedScope']" } ] },
+          "runAfter": { "Initialize_RedirectCount": ["Succeeded"] }
+        },
+        "Initialize_LoopOutcome": {
+          "type": "InitializeVariable",
+          "inputs": { "variables": [ { "name": "LoopOutcome", "type": "string", "value": "" } ] },
+          "runAfter": { "Initialize_CurrentScope": ["Succeeded"] }
+        },
+        "Get_WorkflowPolicy_And_ScopeConfig": {
+          "type": "OpenApiConnection",
+          "description": "UNVERIFIED shape (see solution README): fetches ia-config.yaml's workflow_policy values and the scope->site/admin-group map as environment variables, in one call. Real deployment must confirm CommonDataServiceForApps's ListRecords operationId/filter syntax against an actual environment.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedCommonDataService", "operationId": "ListRecords", "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps" },
+            "parameters": {
+              "entityName": "environmentvariabledefinitions",
+              "$filter": "schemaname eq 'kb_ScopeSiteConfigJson' or schemaname eq 'kb_RedirectCap'",
+              "$expand": "environmentvariabledefinition_environmentvariablevalue($select=value)"
+            }
+          },
+          "runAfter": { "Initialize_LoopOutcome": ["Succeeded"] }
+        },
+        "Parse_ScopeSiteConfig": {
+          "type": "ParseJson",
+          "description": "Parses the kb_ScopeSiteConfigJson environment variable's value into an array of {scopePath, siteUrl, administratorGroupId}. That JSON's actual content is generated OUTSIDE this flow -- see solution README 'Open item: scope/site config generator'.",
+          "inputs": {
+            "content": "@first(outputs('Get_WorkflowPolicy_And_ScopeConfig')?['body/value'])?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value']",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "scopePath": { "type": "string" },
+                  "siteUrl": { "type": "string" },
+                  "administratorGroupId": { "type": "string" }
+                }
+              }
+            }
+          },
+          "runAfter": { "Get_WorkflowPolicy_And_ScopeConfig": ["Succeeded"] }
+        },
+        "Condition_Is_Resubmission": {
+          "type": "If",
+          "expression": { "and": [ { "not": { "equals": [ "@triggerBody()?['submissionId']", "" ] } }, { "not": { "equals": [ "@triggerBody()?['submissionId']", null ] } } ] },
+          "runAfter": { "Parse_ScopeSiteConfig": ["Succeeded"] },
+          "actions": {
+            "Get_Existing_Submission": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "GetItems", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": {
+                  "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                  "table": "WorkflowSubmissions",
+                  "$filter": "SubmissionId eq '@{triggerBody()?['submissionId']}'",
+                  "$top": 1
+                }
+              },
+              "runAfter": {}
+            },
+            "Set_CurrentScope_From_Existing": {
+              "type": "SetVariable",
+              "description": "A resubmission always re-enters PendingApproval under whatever scope it's currently sitting in (SuggestedScope on the existing row), NOT the trigger's suggestedScope input -- the caller (Copilot Studio 'resubmit' action) isn't expected to re-derive that.",
+              "inputs": { "name": "CurrentScope", "value": "@first(body('Get_Existing_Submission')?['value'])?['SuggestedScope']" },
+              "runAfter": { "Get_Existing_Submission": ["Succeeded"] }
+            },
+            "Update_Submission_For_Resubmit": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": {
+                  "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                  "table": "WorkflowSubmissions",
+                  "id": "@{first(body('Get_Existing_Submission')?['value'])?['ID']}",
+                  "item": { "Status": "PendingApproval", "EscalationLevel": "None", "LastActionDate": "@utcNow()" }
+                }
+              },
+              "runAfter": { "Set_CurrentScope_From_Existing": ["Succeeded"] }
+            },
+            "Update_File_Content_For_Resubmit": {
+              "type": "OpenApiConnection",
+              "description": "Replaces the file at CurrentLibraryPath with the newly-submitted content -- same file item, new bytes, not a new upload.",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "UpdateFileContents", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": {
+                  "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                  "id": "@{first(body('Get_Existing_Submission')?['value'])?['CurrentLibraryPath']}",
+                  "body": "@base64ToBinary(triggerBody()?['fileContentBase64'])"
+                }
+              },
+              "runAfter": { "Update_Submission_For_Resubmit": ["Succeeded"] }
+            },
+            "Create_History_Resubmitted": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": {
+                  "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                  "table": "WorkflowSubmissionHistory",
+                  "item": {
+                    "SubmissionId": "@{triggerBody()?['submissionId']}",
+                    "EventType": "Resubmitted",
+                    "EventDate": "@utcNow()",
+                    "ActorUpn": "@{triggerBody()?['submitterUpn']}",
+                    "FromStatus": "ReturnedForCorrection",
+                    "ToStatus": "PendingApproval"
+                  }
+                }
+              },
+              "runAfter": { "Update_File_Content_For_Resubmit": ["Succeeded"] }
+            }
+          },
+          "else": {
+            "actions": {
+              "Compose_New_SubmissionId": {
+                "type": "Compose",
+                "inputs": "@guid()",
+                "runAfter": {}
+              },
+              "Create_Submission_Item": {
+                "type": "OpenApiConnection",
+                "inputs": {
+                  "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                  "parameters": {
+                    "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                    "table": "WorkflowSubmissions",
+                    "item": {
+                      "Title": "@{triggerBody()?['title']}",
+                      "SubmissionId": "@{outputs('Compose_New_SubmissionId')}",
+                      "SuggestedScope": "@{variables('CurrentScope')}",
+                      "OriginalScope": "@{variables('CurrentScope')}",
+                      "Status": "PendingApproval",
+                      "EscalationLevel": "None",
+                      "SubmitterUpn": "@{triggerBody()?['submitterUpn']}",
+                      "SubmitterActive": true,
+                      "SubmittedDate": "@utcNow()",
+                      "LastActionDate": "@utcNow()",
+                      "RedirectCount": 0
+                    }
+                  }
+                },
+                "runAfter": { "Compose_New_SubmissionId": ["Succeeded"] }
+              },
+              "Create_File_In_PendingApproval": {
+                "type": "OpenApiConnection",
+                "inputs": {
+                  "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "CreateFile", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                  "parameters": {
+                    "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                    "folderPath": "/PendingApproval",
+                    "name": "@{triggerBody()?['fileName']}",
+                    "body": "@base64ToBinary(triggerBody()?['fileContentBase64'])"
+                  }
+                },
+                "runAfter": { "Create_Submission_Item": ["Succeeded"] }
+              },
+              "Update_Submission_CurrentLibraryPath": {
+                "type": "OpenApiConnection",
+                "inputs": {
+                  "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                  "parameters": {
+                    "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                    "table": "WorkflowSubmissions",
+                    "id": "@{outputs('Create_Submission_Item')?['body/ID']}",
+                    "item": { "CurrentLibraryPath": "@{outputs('Create_File_In_PendingApproval')?['body/Path']}" }
+                  }
+                },
+                "runAfter": { "Create_File_In_PendingApproval": ["Succeeded"] }
+              },
+              "Create_History_Submitted": {
+                "type": "OpenApiConnection",
+                "inputs": {
+                  "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                  "parameters": {
+                    "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                    "table": "WorkflowSubmissionHistory",
+                    "item": {
+                      "SubmissionId": "@{outputs('Compose_New_SubmissionId')}",
+                      "EventType": "Submitted",
+                      "EventDate": "@utcNow()",
+                      "ActorUpn": "@{triggerBody()?['submitterUpn']}",
+                      "ToScope": "@{variables('CurrentScope')}",
+                      "ToStatus": "PendingApproval"
+                    }
+                  }
+                },
+                "runAfter": { "Update_Submission_CurrentLibraryPath": ["Succeeded"] }
+              }
+            }
+          }
+        },
+        "Compose_ResponseSubmissionId": {
+          "type": "Compose",
+          "inputs": "@if(empty(triggerBody()?['submissionId']), outputs('Compose_New_SubmissionId'), triggerBody()?['submissionId'])",
+          "runAfter": { "Condition_Is_Resubmission": ["Succeeded"] }
+        },
+        "Respond_To_Caller": {
+          "type": "Response",
+          "kind": "PowerApp",
+          "description": "Sent immediately so Copilot Studio's turn completes fast -- this flow run keeps executing afterwards (a supported pattern; a single run legitimately continues for as long as the approval loop below needs, up to the environment's max flow-run duration).",
+          "inputs": {
+            "statusCode": 200,
+            "body": {
+              "submissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+              "message": "Received. An administrator for the suggested scope will review it."
+            }
+          },
+          "runAfter": { "Compose_ResponseSubmissionId": ["Succeeded"] }
+        },
+        "Do_Until_Redirect_Loop": {
+          "type": "Until",
+          "expression": "@or(not(equals(variables('LoopOutcome'), 'Redirect')), greaterOrEquals(variables('RedirectCount'), body('Get_RedirectCap')))",
+          "limit": { "count": 6, "timeout": "P30D" },
+          "description": "Bounded by workflow_policy.redirect_cap (env var kb_RedirectCap). count=6 is a hard safety ceiling one above the confirmed cap of 5, in case the env-var-driven check above is ever misconfigured -- the Until loop's own -limit is the failsafe, not the primary control.",
+          "runAfter": { "Respond_To_Caller": ["Succeeded"] },
+          "actions": {
+            "Get_RedirectCap": {
+              "type": "Compose",
+              "description": "UNVERIFIED expression -- indexes the same environment-variable lookup pattern as Get_WorkflowPolicy_And_ScopeConfig for kb_RedirectCap specifically. Left as a placeholder Compose (value 5) pending the real environment-variable read wiring -- see solution README.",
+              "inputs": 5,
+              "runAfter": {}
+            },
+            "Get_Current_Scope_Config": {
+              "type": "Compose",
+              "inputs": "@first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))",
+              "runAfter": { "Get_RedirectCap": ["Succeeded"] }
+            },
+            "Get_Admin_Group_Members": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedAzureAD", "operationId": "ListGroupMembers", "apiId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+                "parameters": { "groupId": "@{outputs('Get_Current_Scope_Config')?['administratorGroupId']}" }
+              },
+              "description": "Approvals assignment and the Start-and-wait card need actual mailboxes/UPNs -- the administrator Entra group itself is a SECURITY group, deliberately not mail-enabled (naming-conventions.md), so it cannot be targeted directly; members must be resolved first.",
+              "runAfter": { "Get_Current_Scope_Config": ["Succeeded"] }
+            },
+            "Select_Admin_Emails": {
+              "type": "Select",
+              "inputs": { "from": "@body('Get_Admin_Group_Members')?['value']", "select": "@item()?['mail']" },
+              "runAfter": { "Get_Admin_Group_Members": ["Succeeded"] }
+            },
+            "Start_And_Wait_For_Approval": {
+              "type": "OpenApiConnectionWebhook",
+              "description": "Custom-response approval, first-response-wins across every assigned admin (native Approvals connector behavior -- see design doc's concurrency edge case for why this needs no bespoke locking). KNOWN ROUGH EDGE: the Redirect target scope and the Return-for-correction comment both ride in the approval's free-text response Comments field, parsed below -- Approvals' custom-response buttons don't support a structured dropdown/text-input alongside them the way a Teams Adaptive Card would. Flagged as a real UX limitation, not an oversight -- see solution README.",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedApprovals", "operationId": "StartAndWaitForAnApproval", "apiId": "/providers/Microsoft.PowerApps/apis/shared_approvals" },
+                "parameters": {
+                  "approvalType": "CustomResponse",
+                  "title": "@{concat('KB submission awaiting decision: ', triggerBody()?['title'])}",
+                  "assignedTo": "@{join(body('Select_Admin_Emails'), ';')}",
+                  "details": "@{concat('Submitted by ', triggerBody()?['submitterUpn'], ' for scope ', variables('CurrentScope'), '. To Redirect, put the destination scope path in your response comment. To Return for correction, put the correction note in your response comment.')}",
+                  "itemLink": "@{first(body('Get_Existing_Submission')?['value'])?['CurrentLibraryPath']}",
+                  "responseOptions": [
+                    { "id": "Approve", "displayName": "Approve" },
+                    { "id": "Reject", "displayName": "Reject" },
+                    { "id": "Redirect", "displayName": "Redirect" },
+                    { "id": "ReturnForCorrection", "displayName": "Return for correction" }
+                  ]
+                }
+              },
+              "runAfter": { "Select_Admin_Emails": ["Succeeded"] }
+            },
+            "Set_LoopOutcome": {
+              "type": "SetVariable",
+              "inputs": { "name": "LoopOutcome", "value": "@body('Start_And_Wait_For_Approval')?['SelectedOption']" },
+              "runAfter": { "Start_And_Wait_For_Approval": ["Succeeded"] }
+            },
+            "Switch_On_Outcome": {
+              "type": "Switch",
+              "expression": "@variables('LoopOutcome')",
+              "runAfter": { "Set_LoopOutcome": ["Succeeded"] },
+              "cases": {
+                "Case_Redirect": {
+                  "case": "Redirect",
+                  "actions": {
+                    "Compose_RedirectTarget": {
+                      "type": "Compose",
+                      "description": "Target scope parsed from the response comment (see the rough-edge note above) -- trimmed, lowercased.",
+                      "inputs": "@toLower(trim(body('Start_And_Wait_For_Approval')?['ResponderComments']))",
+                      "runAfter": {}
+                    },
+                    "Condition_Target_Scope_Exists": {
+                      "type": "If",
+                      "expression": { "greater": [ "@length(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], outputs('Compose_RedirectTarget'))))", 0 ] },
+                      "runAfter": { "Compose_RedirectTarget": ["Succeeded"] },
+                      "actions": {
+                        "Copy_File_To_Target_Scope_PendingApproval": {
+                          "type": "OpenApiConnection",
+                          "description": "Cross-site-collection move: copy then delete, same Graph-based pattern already accepted for FR-6e in traceability-matrix.md -- a native SharePoint 'Move file' action cannot cross site collections.",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "CopyFileV2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": {
+                              "source": "@{first(body('Get_Existing_Submission')?['value'])?['CurrentLibraryPath']}",
+                              "destination": "@{concat(first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], outputs('Compose_RedirectTarget'))))?['siteUrl'], '/PendingApproval/', triggerBody()?['fileName'])}",
+                              "overwrite": false
+                            }
+                          },
+                          "runAfter": {}
+                        },
+                        "Delete_File_From_Prior_Scope": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "DeleteFile", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": { "id": "@{first(body('Get_Existing_Submission')?['value'])?['CurrentLibraryPath']}" }
+                          },
+                          "runAfter": { "Copy_File_To_Target_Scope_PendingApproval": ["Succeeded"] }
+                        },
+                        "Increment_RedirectCount": {
+                          "type": "SetVariable",
+                          "inputs": { "name": "RedirectCount", "value": "@add(variables('RedirectCount'), 1)" },
+                          "runAfter": { "Delete_File_From_Prior_Scope": ["Succeeded"] }
+                        },
+                        "Create_History_Redirected": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": {
+                              "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                              "table": "WorkflowSubmissionHistory",
+                              "item": {
+                                "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                                "EventType": "Redirected",
+                                "EventDate": "@utcNow()",
+                                "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}",
+                                "FromScope": "@{variables('CurrentScope')}",
+                                "ToScope": "@{outputs('Compose_RedirectTarget')}"
+                              }
+                            }
+                          },
+                          "runAfter": { "Increment_RedirectCount": ["Succeeded"] }
+                        },
+                        "Set_CurrentScope_To_Target": {
+                          "type": "SetVariable",
+                          "inputs": { "name": "CurrentScope", "value": "@outputs('Compose_RedirectTarget')" },
+                          "runAfter": { "Create_History_Redirected": ["Succeeded"] }
+                        },
+                        "Update_Submission_Redirected": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": {
+                              "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], variables('CurrentScope'))))?['siteUrl']}",
+                              "table": "WorkflowSubmissions",
+                              "id": "@{first(body('Get_Existing_Submission')?['value'])?['ID']}",
+                              "item": {
+                                "SuggestedScope": "@{variables('CurrentScope')}",
+                                "RedirectCount": "@{variables('RedirectCount')}",
+                                "LastActionDate": "@utcNow()",
+                                "CurrentLibraryPath": "@{concat(outputs('Get_Current_Scope_Config')?['siteUrl'], '/PendingApproval/', triggerBody()?['fileName'])}"
+                              }
+                            }
+                          },
+                          "runAfter": { "Set_CurrentScope_To_Target": ["Succeeded"] }
+                        }
+                      }
+                    }
+                  }
+                },
+                "Case_Approve": {
+                  "case": "Approve",
+                  "actions": {
+                    "Move_File_To_Approved_Library": {
+                      "type": "OpenApiConnection",
+                      "description": "Same-site move -- unlike redirect, approval never crosses a site collection (whatever scope the item is currently in when it's approved is where it stays). Target library defaults to ApprovedStatic per the confirmed decision (design doc, 'Static vs. Dynamic at approval') -- an admin who wants Dynamic instead puts 'dynamic' in the response comment.",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "MoveFileV2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "source": "@{first(body('Get_Existing_Submission')?['value'])?['CurrentLibraryPath']}",
+                          "destination": "@{concat(outputs('Get_Current_Scope_Config')?['siteUrl'], if(equals(toLower(trim(body('Start_And_Wait_For_Approval')?['ResponderComments'])), 'dynamic'), '/ApprovedDynamic/', '/ApprovedStatic/'), triggerBody()?['fileName'])}",
+                          "overwrite": false
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Update_Submission_Approved": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                          "table": "WorkflowSubmissions",
+                          "id": "@{first(body('Get_Existing_Submission')?['value'])?['ID']}",
+                          "item": {
+                            "Status": "Approved",
+                            "DecidingAdminUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}",
+                            "DecisionDate": "@utcNow()",
+                            "LastActionDate": "@utcNow()",
+                            "CurrentLibraryPath": "@{outputs('Move_File_To_Approved_Library')?['body/Path']}"
+                          }
+                        }
+                      },
+                      "runAfter": { "Move_File_To_Approved_Library": ["Succeeded"] }
+                    },
+                    "Create_History_Approved": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                          "table": "WorkflowSubmissionHistory",
+                          "item": {
+                            "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                            "EventType": "Approved",
+                            "EventDate": "@utcNow()",
+                            "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}",
+                            "FromStatus": "PendingApproval",
+                            "ToStatus": "Approved"
+                          }
+                        }
+                      },
+                      "runAfter": { "Update_Submission_Approved": ["Succeeded"] }
+                    },
+                    "Try_Notify_Submitter_Approved": {
+                      "type": "OpenApiConnection",
+                      "description": "Best-effort -- a delivery failure here (e.g. submitter's account since disabled) is logged, not treated as flow failure. See design doc's submitter-departure edge case.",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                        "parameters": {
+                          "recipient": "@{triggerBody()?['submitterUpn']}",
+                          "messageBody": "@{concat('Your submission \"', triggerBody()?['title'], '\" was approved.')}"
+                        }
+                      },
+                      "runAfter": { "Create_History_Approved": ["Succeeded"] },
+                      "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                    },
+                    "Condition_Notification_Failed": {
+                      "type": "If",
+                      "expression": { "not": { "equals": [ "@outputs('Try_Notify_Submitter_Approved')?['statusCode']", 200 ] } },
+                      "runAfter": { "Try_Notify_Submitter_Approved": ["Succeeded", "Failed", "TimedOut"] },
+                      "actions": {
+                        "Create_History_NotificationFailed": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": {
+                              "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                              "table": "WorkflowSubmissionHistory",
+                              "item": {
+                                "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                                "EventType": "OutcomeNotificationFailed",
+                                "EventDate": "@utcNow()",
+                                "Detail": "Could not notify submitter of Approved outcome -- account may be disabled. Deciding admin was @{body('Start_And_Wait_For_Approval')?['ResponderEmail']}."
+                              }
+                            }
+                          },
+                          "runAfter": {}
+                        }
+                      }
+                    }
+                  }
+                },
+                "Case_Reject": {
+                  "case": "Reject",
+                  "actions": {
+                    "Delete_File_From_PendingApproval": {
+                      "type": "OpenApiConnection",
+                      "description": "Confirmed decision: outright deletion on Reject, no quarantine (design doc, 'Decisions confirmed').",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "DeleteFile", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": { "id": "@{first(body('Get_Existing_Submission')?['value'])?['CurrentLibraryPath']}" }
+                      },
+                      "runAfter": {}
+                    },
+                    "Update_Submission_Rejected": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                          "table": "WorkflowSubmissions",
+                          "id": "@{first(body('Get_Existing_Submission')?['value'])?['ID']}",
+                          "item": { "Status": "Rejected", "DecidingAdminUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "DecisionDate": "@utcNow()", "LastActionDate": "@utcNow()" }
+                        }
+                      },
+                      "runAfter": { "Delete_File_From_PendingApproval": ["Succeeded"] }
+                    },
+                    "Create_History_Rejected": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                          "table": "WorkflowSubmissionHistory",
+                          "item": {
+                            "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                            "EventType": "Rejected",
+                            "EventDate": "@utcNow()",
+                            "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}",
+                            "FromStatus": "PendingApproval",
+                            "ToStatus": "Rejected",
+                            "Comment": "@{body('Start_And_Wait_For_Approval')?['ResponderComments']}"
+                          }
+                        }
+                      },
+                      "runAfter": { "Update_Submission_Rejected": ["Succeeded"] }
+                    },
+                    "Notify_Submitter_Rejected": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                        "parameters": {
+                          "recipient": "@{triggerBody()?['submitterUpn']}",
+                          "messageBody": "@{concat('Your submission \"', triggerBody()?['title'], '\" was rejected. Reason: ', body('Start_And_Wait_For_Approval')?['ResponderComments'])}"
+                        }
+                      },
+                      "runAfter": { "Create_History_Rejected": ["Succeeded"] },
+                      "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                    },
+                    "Condition_Notification_Failed_Reject": {
+                      "type": "If",
+                      "description": "Same OutcomeNotificationFailed logging Case_Approve does -- an earlier version of this flow only had this check on the Approve branch, which meant a failed delivery on Reject went completely unrecorded. Fixed for audit completeness: every outcome branch that notifies the submitter now logs a failure the same way.",
+                      "expression": { "not": { "equals": [ "@outputs('Notify_Submitter_Rejected')?['statusCode']", 200 ] } },
+                      "runAfter": { "Notify_Submitter_Rejected": ["Succeeded", "Failed", "TimedOut"] },
+                      "actions": {
+                        "Create_History_NotificationFailed_Reject": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": {
+                              "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                              "table": "WorkflowSubmissionHistory",
+                              "item": {
+                                "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                                "EventType": "OutcomeNotificationFailed",
+                                "EventDate": "@utcNow()",
+                                "Detail": "Could not notify submitter of Rejected outcome -- account may be disabled. Deciding admin was @{body('Start_And_Wait_For_Approval')?['ResponderEmail']}."
+                              }
+                            }
+                          },
+                          "runAfter": {}
+                        }
+                      }
+                    }
+                  }
+                },
+                "Case_Return_For_Correction": {
+                  "case": "ReturnForCorrection",
+                  "actions": {
+                    "Update_Submission_Returned": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                          "table": "WorkflowSubmissions",
+                          "id": "@{first(body('Get_Existing_Submission')?['value'])?['ID']}",
+                          "item": {
+                            "Status": "ReturnedForCorrection",
+                            "EscalationLevel": "None",
+                            "LastActionDate": "@utcNow()",
+                            "LatestCorrectionComment": "@{body('Start_And_Wait_For_Approval')?['ResponderComments']}"
+                          }
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Create_History_Returned": {
+                      "type": "OpenApiConnection",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                        "parameters": {
+                          "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                          "table": "WorkflowSubmissionHistory",
+                          "item": {
+                            "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                            "EventType": "ReturnedForCorrection",
+                            "EventDate": "@utcNow()",
+                            "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}",
+                            "FromStatus": "PendingApproval",
+                            "ToStatus": "ReturnedForCorrection",
+                            "Comment": "@{body('Start_And_Wait_For_Approval')?['ResponderComments']}"
+                          }
+                        }
+                      },
+                      "runAfter": { "Update_Submission_Returned": ["Succeeded"] }
+                    },
+                    "Notify_Submitter_Correction": {
+                      "type": "OpenApiConnection",
+                      "description": "This flow run ends here for the ReturnForCorrection branch -- see this file's top-of-file design note in the solution README on why resubmission is a FRESH call to this same flow (with submissionId set), not this run staying alive to wait for it.",
+                      "inputs": {
+                        "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                        "parameters": {
+                          "recipient": "@{triggerBody()?['submitterUpn']}",
+                          "messageBody": "@{concat('Your submission \"', triggerBody()?['title'], '\" needs a correction: ', body('Start_And_Wait_For_Approval')?['ResponderComments'], '. Resubmit within @{outputs(''Get_WorkflowPolicy_And_ScopeConfig'')} days or it will expire.')}"
+                        }
+                      },
+                      "runAfter": { "Create_History_Returned": ["Succeeded"] },
+                      "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                    },
+                    "Condition_Notification_Failed_Return": {
+                      "type": "If",
+                      "description": "Same OutcomeNotificationFailed logging as the Approve/Reject branches -- see Condition_Notification_Failed_Reject's description for why this was added. A silent delivery failure here is a real gap: the submitter never learns a correction is needed at all, and nothing else will tell them until ExpiredNoResubmission eventually closes the item out.",
+                      "expression": { "not": { "equals": [ "@outputs('Notify_Submitter_Correction')?['statusCode']", 200 ] } },
+                      "runAfter": { "Notify_Submitter_Correction": ["Succeeded", "Failed", "TimedOut"] },
+                      "actions": {
+                        "Create_History_NotificationFailed_Return": {
+                          "type": "OpenApiConnection",
+                          "inputs": {
+                            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                            "parameters": {
+                              "dataset": "@{outputs('Get_Current_Scope_Config')?['siteUrl']}",
+                              "table": "WorkflowSubmissionHistory",
+                              "item": {
+                                "SubmissionId": "@{outputs('Compose_ResponseSubmissionId')}",
+                                "EventType": "OutcomeNotificationFailed",
+                                "EventDate": "@utcNow()",
+                                "Detail": "Could not notify submitter of ReturnedForCorrection outcome -- account may be disabled. Deciding admin was @{body('Start_And_Wait_For_Approval')?['ResponderEmail']}."
+                              }
+                            }
+                          },
+                          "runAfter": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "default": { "actions": {} }
+            }
+          }
+        }
+      },
+      "outputs": {}
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

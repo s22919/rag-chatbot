@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HAND-AUTHORED, NOT real pac solution unpack output — see
+  power-platform/README.md before trusting this. This file specifically
+  is the LEAST-CONFIDENT part of the whole hand-authored solution: the
+  exact <Workflow> element's attribute/child-element set (Category,
+  Mode, Scope, StateCode/StatusCode enum values especially) and the
+  exact casing/nesting of <connectionreferences>/<EnvironmentVariables>
+  have varied across Dataverse solution schema versions, and this was
+  written from documented patterns, not a live export. Every numeric
+  enum value below (Category=5 for a Cloud Flow, StateCode=1/StatusCode=2
+  for Activated) is a best-faith value, not a confirmed one.
+-->
+<ImportExportXml>
+  <Entities />
+  <Roles />
+  <Workflows>
+    <Workflow WorkflowId="{00000000-aaaa-bbbb-cccc-000000000011}" Name="kb_SubmissionIntakeOrResubmit" Category="5" Mode="0" Scope="4" OnDemand="0" TriggerOnCreate="0" TriggerOnDelete="0" AsyncAutodelete="0" StateCode="1" StatusCode="2" RunAs="1" IsTransacted="1" IntroducedVersion="1.0.0.0" IsCustomizable="1" BusinessProcessType="0" PrimaryEntity="none">
+      <JsonFileName>Workflows/kb_SubmissionIntakeOrResubmit-00000000-aaaa-bbbb-cccc-000000000011.json</JsonFileName>
+      <LocalizedNames>
+        <LocalizedName description="kb_SubmissionIntakeOrResubmit" languagecode="1033" />
+      </LocalizedNames>
+      <Descriptions>
+        <Description description="Request-triggered (called from Copilot Studio's file_submission/resubmit actions). Creates/updates WorkflowSubmissions + WorkflowSubmissionHistory rows, moves the file, and runs the redirect-bounded approval loop through Approve/Reject/Redirect/Return-for-correction. See docs/requirements/file-submission-workflow-design.md." languagecode="1033" />
+      </Descriptions>
+    </Workflow>
+    <Workflow WorkflowId="{00000000-aaaa-bbbb-cccc-000000000012}" Name="kb_AdminSlaEscalationSweep" Category="5" Mode="0" Scope="4" OnDemand="0" TriggerOnCreate="0" TriggerOnDelete="0" AsyncAutodelete="0" StateCode="1" StatusCode="2" RunAs="1" IsTransacted="1" IntroducedVersion="1.0.0.0" IsCustomizable="1" BusinessProcessType="0" PrimaryEntity="none">
+      <JsonFileName>Workflows/kb_AdminSlaEscalationSweep-00000000-aaaa-bbbb-cccc-000000000012.json</JsonFileName>
+      <LocalizedNames>
+        <LocalizedName description="kb_AdminSlaEscalationSweep" languagecode="1033" />
+      </LocalizedNames>
+      <Descriptions>
+        <Description description="Daily recurrence. Reminds, then flags Stalled, on PendingApproval items past workflow_policy.admin_sla_days -- never auto-decides. See design doc, 'No admin responds within N days.'" languagecode="1033" />
+      </Descriptions>
+    </Workflow>
+    <Workflow WorkflowId="{00000000-aaaa-bbbb-cccc-000000000013}" Name="kb_SubmitterSlaEscalationSweep" Category="5" Mode="0" Scope="4" OnDemand="0" TriggerOnCreate="0" TriggerOnDelete="0" AsyncAutodelete="0" StateCode="1" StatusCode="2" RunAs="1" IsTransacted="1" IntroducedVersion="1.0.0.0" IsCustomizable="1" BusinessProcessType="0" PrimaryEntity="none">
+      <JsonFileName>Workflows/kb_SubmitterSlaEscalationSweep-00000000-aaaa-bbbb-cccc-000000000013.json</JsonFileName>
+      <LocalizedNames>
+        <LocalizedName description="kb_SubmitterSlaEscalationSweep" languagecode="1033" />
+      </LocalizedNames>
+      <Descriptions>
+        <Description description="Daily recurrence. Detects submitter account departure and workflow_policy.submitter_correction_sla_days breaches on ReturnedForCorrection items; hands both off to kb_EscalationDecision for the actual human decision. See design doc, 'submitter leaves the company.'" languagecode="1033" />
+      </Descriptions>
+    </Workflow>
+    <Workflow WorkflowId="{00000000-aaaa-bbbb-cccc-000000000014}" Name="kb_EscalationDecision" Category="5" Mode="0" Scope="4" OnDemand="0" TriggerOnCreate="0" TriggerOnDelete="0" AsyncAutodelete="0" StateCode="1" StatusCode="2" RunAs="1" IsTransacted="1" IntroducedVersion="1.0.0.0" IsCustomizable="1" BusinessProcessType="0" PrimaryEntity="none">
+      <JsonFileName>Workflows/kb_EscalationDecision-00000000-aaaa-bbbb-cccc-000000000014.json</JsonFileName>
+      <LocalizedNames>
+        <LocalizedName description="kb_EscalationDecision" languagecode="1033" />
+      </LocalizedNames>
+      <Descriptions>
+        <Description description="Child flow, called only by kb_SubmitterSlaEscalationSweep. Posts the bounded 3-way decision (Approve as-is / Reject / Withdraw on behalf) with a native approval timeout; auto-expires to ExpiredNoResubmission if nobody responds in time." languagecode="1033" />
+      </Descriptions>
+    </Workflow>
+  </Workflows>
+  <connectionreferences>
+    <connectionreference connectionreferencelogicalname="kb_SharedSharePointOnline">
+      <connectionreferencedisplayname>Knowledge Assistant - SharePoint</connectionreferencedisplayname>
+      <connectorid>/providers/Microsoft.PowerApps/apis/shared_sharepointonline</connectorid>
+      <description>WorkflowSubmissions/WorkflowSubmissionHistory CRUD and file move/copy/delete across every flow in this solution.</description>
+      <iscustomizable>1</iscustomizable>
+      <statecode>0</statecode>
+      <statuscode>1</statuscode>
+    </connectionreference>
+    <connectionreference connectionreferencelogicalname="kb_SharedApprovals">
+      <connectionreferencedisplayname>Knowledge Assistant - Approvals</connectionreferencedisplayname>
+      <connectorid>/providers/Microsoft.PowerApps/apis/shared_approvals</connectorid>
+      <description>Custom-response approvals for the main decision (kb_SubmissionIntakeOrResubmit) and the escalation decision (kb_EscalationDecision). Native multi-assignee first-response-wins resolves concurrent admin actions without bespoke locking -- see design doc's concurrency edge case.</description>
+      <iscustomizable>1</iscustomizable>
+      <statecode>0</statecode>
+      <statuscode>1</statuscode>
+    </connectionreference>
+    <connectionreference connectionreferencelogicalname="kb_SharedAzureAD">
+      <connectionreferencedisplayname>Knowledge Assistant - Azure AD</connectionreferencedisplayname>
+      <connectorid>/providers/Microsoft.PowerApps/apis/shared_azuread</connectorid>
+      <description>Resolves administrator security-group membership to individual mailboxes (the group itself is deliberately not mail-enabled -- naming-conventions.md), and checks submitter account status for departure detection.</description>
+      <iscustomizable>1</iscustomizable>
+      <statecode>0</statecode>
+      <statuscode>1</statuscode>
+    </connectionreference>
+    <connectionreference connectionreferencelogicalname="kb_SharedTeams">
+      <connectionreferencedisplayname>Knowledge Assistant - Teams</connectionreferencedisplayname>
+      <connectorid>/providers/Microsoft.PowerApps/apis/shared_teams</connectorid>
+      <description>Outcome/reminder notifications that don't need a structured response (approvals themselves go through kb_SharedApprovals instead).</description>
+      <iscustomizable>1</iscustomizable>
+      <statecode>0</statecode>
+      <statuscode>1</statuscode>
+    </connectionreference>
+    <connectionreference connectionreferencelogicalname="kb_SharedCommonDataService">
+      <connectionreferencedisplayname>Knowledge Assistant - Dataverse (environment variables)</connectionreferencedisplayname>
+      <connectorid>/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps</connectorid>
+      <description>Reads workflow_policy/scope-config environment variable values at runtime. See solution README on why this indirection exists (a flow can't read ia-config.yaml directly) and its own unverified-shape caveat.</description>
+      <iscustomizable>1</iscustomizable>
+      <statecode>0</statecode>
+      <statuscode>1</statuscode>
+    </connectionreference>
+  </connectionreferences>
+  <EnvironmentVariables>
+    <EnvironmentVariableDefinition schemaname="kb_ScopeSiteConfigJson" type="0">
+      <displayname>KB Scope Site Config JSON</displayname>
+      <description>JSON array of {scopePath, siteUrl, administratorGroupId} for every ia-config.yaml scope in this environment. NOT auto-generated by anything in this repo yet -- see solution README, 'Open item: scope/site config generator.' Default value here is an empty array; real content is supplied per-environment via deployment-settings.*.json at import time.</description>
+      <defaultvalue>[]</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+    <EnvironmentVariableDefinition schemaname="kb_AdminSlaDays" type="100000001">
+      <displayname>KB Admin SLA Days</displayname>
+      <description>Mirrors ia-config.yaml workflow_policy.admin_sla_days. Keeping these in sync is a manual/process discipline today -- see ia-config.yaml's workflow_policy comment block.</description>
+      <defaultvalue>5</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+    <EnvironmentVariableDefinition schemaname="kb_AdminSlaReminderAtDays" type="100000001">
+      <displayname>KB Admin SLA Reminder At Days</displayname>
+      <defaultvalue>3</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+    <EnvironmentVariableDefinition schemaname="kb_SubmitterCorrectionSlaDays" type="100000001">
+      <displayname>KB Submitter Correction SLA Days</displayname>
+      <defaultvalue>14</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+    <EnvironmentVariableDefinition schemaname="kb_SubmitterSlaReminderAtDays" type="100000001">
+      <displayname>KB Submitter SLA Reminder At Days</displayname>
+      <defaultvalue>7</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+    <EnvironmentVariableDefinition schemaname="kb_RedirectCap" type="100000001">
+      <displayname>KB Redirect Cap</displayname>
+      <defaultvalue>5</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+    <EnvironmentVariableDefinition schemaname="kb_EscalationDecisionTimeoutDays" type="100000001">
+      <displayname>KB Escalation Decision Timeout Days</displayname>
+      <description>NOT one of the values confirmed 2026-08-07 alongside the others -- see ia-config.yaml workflow_policy comment block.</description>
+      <defaultvalue>3</defaultvalue>
+      <IntroducedVersion>1.0.0.0</IntroducedVersion>
+      <IsCustomizable>1</IsCustomizable>
+    </EnvironmentVariableDefinition>
+  </EnvironmentVariables>
+</ImportExportXml>

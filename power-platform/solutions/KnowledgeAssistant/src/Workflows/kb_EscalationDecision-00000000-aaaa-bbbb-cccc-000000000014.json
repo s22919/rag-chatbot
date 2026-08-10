@@ -1,0 +1,271 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "kb_SharedSharePointOnline": {
+        "connectionName": "kb_SharedSharePointOnline",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedApprovals": {
+        "connectionName": "kb_SharedApprovals",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_approvals",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedAzureAD": {
+        "connectionName": "kb_SharedAzureAD",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_azuread",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedTeams": {
+        "connectionName": "kb_SharedTeams",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_teams",
+        "tier": "NotSpecified"
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": { "defaultValue": {}, "type": "Object" }
+      },
+      "description": "Child flow, called by kb_SubmitterSlaEscalationSweep for BOTH escalation triggers it handles (M-day SLA breach and detected submitter departure) -- both need the exact same 3-way human decision, so the decision logic lives here once rather than twice. Never called directly by Copilot Studio or any other flow. See docs/requirements/file-submission-workflow-design.md's 'no admin responds within N days' / 'submitter leaves the company' edge cases.",
+      "triggers": {
+        "manual": {
+          "type": "Request",
+          "kind": "PowerApp",
+          "inputs": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "submissionId": { "type": "string" },
+                "siteUrl": { "type": "string" },
+                "administratorGroupId": { "type": "string" },
+                "title": { "type": "string" },
+                "submitterUpn": { "type": "string" },
+                "currentLibraryPath": { "type": "string" },
+                "fileName": { "type": "string" },
+                "reason": { "type": "string", "description": "'SlaBreach' or 'SubmitterDeparted' -- purely informational, included in the notice to admins; both reasons get the identical 3-way decision." },
+                "timeoutDays": { "type": "integer", "description": "workflow_policy.escalation_decision_timeout_days, passed in by the caller rather than looked up again here." }
+              },
+              "required": ["submissionId", "siteUrl", "administratorGroupId", "title", "submitterUpn", "currentLibraryPath", "fileName", "reason", "timeoutDays"]
+            }
+          }
+        }
+      },
+      "actions": {
+        "Get_Admin_Group_Members": {
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedAzureAD", "operationId": "ListGroupMembers", "apiId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+            "parameters": { "groupId": "@triggerBody()?['administratorGroupId']" }
+          },
+          "runAfter": {}
+        },
+        "Select_Admin_Emails": {
+          "type": "Select",
+          "inputs": { "from": "@body('Get_Admin_Group_Members')?['value']", "select": "@item()?['mail']" },
+          "runAfter": { "Get_Admin_Group_Members": ["Succeeded"] }
+        },
+        "Compose_TimeoutDuration": {
+          "type": "Compose",
+          "inputs": "@{concat('P', string(triggerBody()?['timeoutDays']), 'D')}",
+          "runAfter": { "Select_Admin_Emails": ["Succeeded"] }
+        },
+        "Start_And_Wait_For_Approval": {
+          "type": "OpenApiConnectionWebhook",
+          "description": "UNVERIFIED: the exact input name/shape for a bounded timeout on Start-and-wait-for-approval (here modeled as 'duration') needs confirming against the installed Approvals connector -- see solution README. If confirmed unsupported, the fallback is a parallel Delay-then-cancel branch instead of a native timeout.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedApprovals", "operationId": "StartAndWaitForAnApproval", "apiId": "/providers/Microsoft.PowerApps/apis/shared_approvals" },
+            "parameters": {
+              "approvalType": "CustomResponse",
+              "title": "@{concat('ESCALATED decision needed: \"', triggerBody()?['title'], '\" (', triggerBody()?['reason'], ')')}",
+              "assignedTo": "@{join(body('Select_Admin_Emails'), ';')}",
+              "details": "@{concat('This submission needs a final decision: ', if(equals(triggerBody()?['reason'], 'SubmitterDeparted'), 'the submitter''s account has been disabled and cannot resubmit.', 'the correction request has been outstanding past its SLA.'))}",
+              "itemLink": "@{triggerBody()?['currentLibraryPath']}",
+              "duration": "@{outputs('Compose_TimeoutDuration')}",
+              "responseOptions": [
+                { "id": "ApproveAsIs", "displayName": "Approve as-is" },
+                { "id": "Reject", "displayName": "Reject" },
+                { "id": "WithdrawOnBehalf", "displayName": "Withdraw on submitter's behalf" }
+              ]
+            }
+          },
+          "runAfter": { "Compose_TimeoutDuration": ["Succeeded"] }
+        },
+        "Handle_Decision_Received": {
+          "type": "Switch",
+          "expression": "@body('Start_And_Wait_For_Approval')?['SelectedOption']",
+          "runAfter": { "Start_And_Wait_For_Approval": ["Succeeded"] },
+          "cases": {
+            "Case_ApproveAsIs": {
+              "case": "ApproveAsIs",
+              "actions": {
+                "Move_File_To_ApprovedStatic": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "MoveFileV2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": { "source": "@{triggerBody()?['currentLibraryPath']}", "destination": "@{concat(triggerBody()?['siteUrl'], '/ApprovedStatic/', triggerBody()?['fileName'])}", "overwrite": false }
+                  },
+                  "runAfter": {}
+                },
+                "Update_Submission_ApprovedAtEscalation": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": {
+                      "dataset": "@{triggerBody()?['siteUrl']}",
+                      "table": "WorkflowSubmissions",
+                      "id": "@{triggerBody()?['submissionId']}",
+                      "item": { "Status": "Approved", "DecidingAdminUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "DecisionDate": "@utcNow()", "LastActionDate": "@utcNow()", "CurrentLibraryPath": "@{outputs('Move_File_To_ApprovedStatic')?['body/Path']}" }
+                    }
+                  },
+                  "runAfter": { "Move_File_To_ApprovedStatic": ["Succeeded"] }
+                },
+                "Create_History_ApprovedAtEscalation": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": {
+                      "dataset": "@{triggerBody()?['siteUrl']}",
+                      "table": "WorkflowSubmissionHistory",
+                      "item": { "SubmissionId": "@{triggerBody()?['submissionId']}", "EventType": "Approved", "EventDate": "@utcNow()", "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "FromStatus": "ReturnedForCorrection", "ToStatus": "Approved", "Detail": "@{concat('Approved as-is at escalation (', triggerBody()?['reason'], ').')}" }
+                    }
+                  },
+                  "runAfter": { "Update_Submission_ApprovedAtEscalation": ["Succeeded"] }
+                }
+              }
+            },
+            "Case_Reject": {
+              "case": "Reject",
+              "actions": {
+                "Delete_File_At_Escalation_Reject": {
+                  "type": "OpenApiConnection",
+                  "inputs": { "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "DeleteFile", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" }, "parameters": { "id": "@{triggerBody()?['currentLibraryPath']}" } },
+                  "runAfter": {}
+                },
+                "Update_Submission_RejectedAtEscalation": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": { "dataset": "@{triggerBody()?['siteUrl']}", "table": "WorkflowSubmissions", "id": "@{triggerBody()?['submissionId']}", "item": { "Status": "Rejected", "DecidingAdminUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "DecisionDate": "@utcNow()", "LastActionDate": "@utcNow()" } }
+                  },
+                  "runAfter": { "Delete_File_At_Escalation_Reject": ["Succeeded"] }
+                },
+                "Create_History_RejectedAtEscalation": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": { "dataset": "@{triggerBody()?['siteUrl']}", "table": "WorkflowSubmissionHistory", "item": { "SubmissionId": "@{triggerBody()?['submissionId']}", "EventType": "Rejected", "EventDate": "@utcNow()", "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "FromStatus": "ReturnedForCorrection", "ToStatus": "Rejected", "Detail": "@{concat('Rejected at escalation (', triggerBody()?['reason'], ').')}" } }
+                  },
+                  "runAfter": { "Update_Submission_RejectedAtEscalation": ["Succeeded"] }
+                }
+              }
+            },
+            "Case_WithdrawOnBehalf": {
+              "case": "WithdrawOnBehalf",
+              "actions": {
+                "Delete_File_At_Escalation_Withdraw": {
+                  "type": "OpenApiConnection",
+                  "inputs": { "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "DeleteFile", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" }, "parameters": { "id": "@{triggerBody()?['currentLibraryPath']}" } },
+                  "runAfter": {}
+                },
+                "Update_Submission_WithdrawnAtEscalation": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": { "dataset": "@{triggerBody()?['siteUrl']}", "table": "WorkflowSubmissions", "id": "@{triggerBody()?['submissionId']}", "item": { "Status": "Withdrawn", "DecidingAdminUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "DecisionDate": "@utcNow()", "LastActionDate": "@utcNow()" } }
+                  },
+                  "runAfter": { "Delete_File_At_Escalation_Withdraw": ["Succeeded"] }
+                },
+                "Create_History_WithdrawnAtEscalation": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": { "dataset": "@{triggerBody()?['siteUrl']}", "table": "WorkflowSubmissionHistory", "item": { "SubmissionId": "@{triggerBody()?['submissionId']}", "EventType": "Withdrawn", "EventDate": "@utcNow()", "ActorUpn": "@{body('Start_And_Wait_For_Approval')?['ResponderEmail']}", "FromStatus": "ReturnedForCorrection", "ToStatus": "Withdrawn", "Detail": "@{concat('Withdrawn on submitter''s behalf at escalation (', triggerBody()?['reason'], ').')}" } }
+                  },
+                  "runAfter": { "Update_Submission_WithdrawnAtEscalation": ["Succeeded"] }
+                }
+              }
+            }
+          },
+          "default": { "actions": {} }
+        },
+        "Handle_Timeout_No_Admin_Response": {
+          "type": "OpenApiConnection",
+          "description": "Fires only when Start_And_Wait_For_Approval itself times out (no admin acted on the escalation within escalation_decision_timeout_days) -- runAfter keys on the 'TimedOut' status, the standard Logic Apps mechanism for an action's own timeout branch, distinct from Handle_Decision_Received's 'Succeeded' branch.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "DeleteFile", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+            "parameters": { "id": "@{triggerBody()?['currentLibraryPath']}" }
+          },
+          "runAfter": { "Start_And_Wait_For_Approval": ["TimedOut"] }
+        },
+        "Update_Submission_ExpiredNoResubmission": {
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+            "parameters": { "dataset": "@{triggerBody()?['siteUrl']}", "table": "WorkflowSubmissions", "id": "@{triggerBody()?['submissionId']}", "item": { "Status": "ExpiredNoResubmission", "LastActionDate": "@utcNow()" } }
+          },
+          "runAfter": { "Handle_Timeout_No_Admin_Response": ["Succeeded"] }
+        },
+        "Create_History_ExpiredNoResubmission": {
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+            "parameters": { "dataset": "@{triggerBody()?['siteUrl']}", "table": "WorkflowSubmissionHistory", "item": { "SubmissionId": "@{triggerBody()?['submissionId']}", "EventType": "ExpiredNoResubmission", "EventDate": "@utcNow()", "FromStatus": "ReturnedForCorrection", "ToStatus": "ExpiredNoResubmission", "Detail": "@{concat('No admin acted on the escalation within ', string(triggerBody()?['timeoutDays']), ' day(s).')}" } }
+          },
+          "runAfter": { "Update_Submission_ExpiredNoResubmission": ["Succeeded"] }
+        },
+        "Try_Notify_Submitter_Expired": {
+          "type": "OpenApiConnection",
+          "description": "Best-effort -- often WILL fail for the SubmitterDeparted reason specifically (that's the whole point of this path), logged not treated as flow failure.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+            "parameters": { "recipient": "@{triggerBody()?['submitterUpn']}", "messageBody": "@{concat('Your submission \"', triggerBody()?['title'], '\" was closed as expired -- no resubmission or admin decision within the SLA window.')}" }
+          },
+          "runAfter": { "Create_History_ExpiredNoResubmission": ["Succeeded"] },
+          "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+        },
+        "Condition_Notification_Failed_Expired": {
+          "type": "If",
+          "description": "Same OutcomeNotificationFailed logging as kb_SubmissionIntakeOrResubmit's branches -- for the SubmitterDeparted path this will fire routinely (the whole point of that path is the account being unreachable), which is expected, not a bug: it still belongs in the audit trail as evidence delivery was attempted and failed, not silently skipped.",
+          "expression": { "not": { "equals": [ "@outputs('Try_Notify_Submitter_Expired')?['statusCode']", 200 ] } },
+          "runAfter": { "Try_Notify_Submitter_Expired": ["Succeeded", "Failed", "TimedOut", "Skipped"] },
+          "actions": {
+            "Create_History_NotificationFailed_Expired": {
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PostItem_V2", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": {
+                  "dataset": "@{triggerBody()?['siteUrl']}",
+                  "table": "WorkflowSubmissionHistory",
+                  "item": {
+                    "SubmissionId": "@{triggerBody()?['submissionId']}",
+                    "EventType": "OutcomeNotificationFailed",
+                    "EventDate": "@utcNow()",
+                    "Detail": "@{concat('Could not notify submitter of ExpiredNoResubmission closure (reason: ', triggerBody()?['reason'], ').')}"
+                  }
+                }
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "Respond_With_Outcome": {
+          "type": "Response",
+          "kind": "PowerApp",
+          "inputs": {
+            "statusCode": 200,
+            "body": { "outcome": "@{coalesce(body('Start_And_Wait_For_Approval')?['SelectedOption'], 'TimedOut')}" }
+          },
+          "runAfter": { "Condition_Notification_Failed_Expired": ["Succeeded", "Skipped"], "Handle_Decision_Received": ["Succeeded", "Skipped"] }
+        }
+      },
+      "outputs": {}
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

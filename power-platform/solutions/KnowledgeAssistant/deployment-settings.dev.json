@@ -1,0 +1,23 @@
+{
+  "_comment": "UNVERIFIED SHAPE — modeled on `pac solution create-settings`'s documented EnvironmentVariables[]/ConnectionReferences[] output, not generated from a real solution. Regenerate this file for real via `pac solution create-settings --solution-zip KnowledgeAssistant.zip --settings-file deployment-settings.dev.json` against an actual exported solution, then reconcile the real generated shape against this hand-authored placeholder before trusting it. See ../../README.md and this solution's README.md.",
+  "EnvironmentVariables": [
+    {
+      "SchemaName": "kb_ScopeSiteConfigJson",
+      "Value": "[{\"scopePath\":\"org\",\"siteUrl\":\"https://REPLACE-WITH-DEV-TENANT.sharepoint.com/sites/kb-org\",\"administratorGroupId\":\"00000000-0000-0000-0000-000000000000\"}]",
+      "_comment": "Illustrative ONE-scope example only (org). A real value needs every scope in ia-config.yaml — see 'Open item: scope/site config generator' in this solution's README; nothing in this repo generates this array yet, it is hand-maintained today."
+    },
+    { "SchemaName": "kb_AdminSlaDays", "Value": "5" },
+    { "SchemaName": "kb_AdminSlaReminderAtDays", "Value": "3" },
+    { "SchemaName": "kb_SubmitterCorrectionSlaDays", "Value": "14" },
+    { "SchemaName": "kb_SubmitterSlaReminderAtDays", "Value": "7" },
+    { "SchemaName": "kb_RedirectCap", "Value": "5" },
+    { "SchemaName": "kb_EscalationDecisionTimeoutDays", "Value": "3" }
+  ],
+  "ConnectionReferences": [
+    { "LogicalName": "kb_SharedSharePointOnline", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+    { "LogicalName": "kb_SharedApprovals", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_approvals" },
+    { "LogicalName": "kb_SharedAzureAD", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+    { "LogicalName": "kb_SharedTeams", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+    { "LogicalName": "kb_SharedCommonDataService", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps" }
+  ]
+}

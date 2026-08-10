@@ -1,0 +1,19 @@
+{
+  "_comment": "UNVERIFIED SHAPE — see deployment-settings.dev.json's _comment; the same caveat applies here. Values below are placeholders, not this repo's real test-tenant coordinates — same posture as provisioning/environments/test.yaml.",
+  "EnvironmentVariables": [
+    { "SchemaName": "kb_ScopeSiteConfigJson", "Value": "[]" },
+    { "SchemaName": "kb_AdminSlaDays", "Value": "5" },
+    { "SchemaName": "kb_AdminSlaReminderAtDays", "Value": "3" },
+    { "SchemaName": "kb_SubmitterCorrectionSlaDays", "Value": "14" },
+    { "SchemaName": "kb_SubmitterSlaReminderAtDays", "Value": "7" },
+    { "SchemaName": "kb_RedirectCap", "Value": "5" },
+    { "SchemaName": "kb_EscalationDecisionTimeoutDays", "Value": "3" }
+  ],
+  "ConnectionReferences": [
+    { "LogicalName": "kb_SharedSharePointOnline", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+    { "LogicalName": "kb_SharedApprovals", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_approvals" },
+    { "LogicalName": "kb_SharedAzureAD", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_azuread" },
+    { "LogicalName": "kb_SharedTeams", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+    { "LogicalName": "kb_SharedCommonDataService", "ConnectionId": "", "ConnectorId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps" }
+  ]
+}

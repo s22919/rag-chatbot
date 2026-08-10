@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HAND-AUTHORED, NOT a real pac solution unpack output. See
+  power-platform/README.md's "Hand-authored solution source" section
+  before trusting this against a real tenant — every GUID below is a
+  deterministic placeholder (pattern 00000000-aaaa-bbbb-cccc-0000000000NN),
+  not a value pac or Dataverse ever issued. Reconcile against a real
+  export before importing into anything but a disposable test
+  environment. See that README for the exact reconciliation procedure.
+
+  RootComponents below are limited to the 4 Workflow components (type
+  29 — Dataverse's long-stable, well-documented code for a workflow/
+  flow), which is the one component type code this file is confident
+  about. Connection references and environment variable definitions
+  are NOT listed as RootComponents here because their exact numeric
+  component-type codes are NOT confidently known and guessing wrong
+  would silently corrupt solution semantics rather than fail loudly —
+  Customizations.xml's own <connectionreferences>/<environmentvariabledefinitions>
+  sections still define them; this is specifically about the
+  RootComponents index entry, and pac solution pack/import may need to
+  regenerate or correct this section regardless.
+-->
+<ImportExportXml version="9.2.24001.00000" SolutionPackageVersion="9.2" languagecode="1033" generatedBy="hand-authored">
+  <SolutionManifest>
+    <UniqueName>KnowledgeAssistant</UniqueName>
+    <LocalizedNames>
+      <LocalizedName description="Knowledge Assistant" languagecode="1033" />
+    </LocalizedNames>
+    <Descriptions>
+      <Description description="Submission/approval workflow flows for the internal knowledge assistant. See docs/requirements/file-submission-workflow-design.md and docs/adr/0001-teams-knowledge-assistant-platform.md." languagecode="1033" />
+    </Descriptions>
+    <Version>1.0.0.0</Version>
+    <Managed>0</Managed>
+    <Publisher>
+      <UniqueName>kbpublisher</UniqueName>
+      <LocalizedNames>
+        <LocalizedName description="Knowledge Base Publisher" languagecode="1033" />
+      </LocalizedNames>
+      <Descriptions>
+        <Description description="Placeholder publisher for the Knowledge Assistant solution -- replace with your organization's real registered publisher before a production import." languagecode="1033" />
+      </Descriptions>
+      <EMailAddress xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+      <SupportingWebsiteUrl xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+      <CustomizationPrefix>kb</CustomizationPrefix>
+      <CustomizationOptionValuePrefix>10000</CustomizationOptionValuePrefix>
+      <Addresses>
+        <Address>
+          <AddressNumber>1</AddressNumber>
+          <AddressTypeCode xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" />
+        </Address>
+      </Addresses>
+    </Publisher>
+    <RootComponents>
+      <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000011}" behavior="0" />
+      <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000012}" behavior="0" />
+      <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000013}" behavior="0" />
+      <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000014}" behavior="0" />
+    </RootComponents>
+    <MissingDependencies />
+  </SolutionManifest>
+</ImportExportXml>
