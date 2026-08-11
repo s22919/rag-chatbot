@@ -48,6 +48,24 @@ state_stores:
   - key: language_preference
     list: ../../docs/information-architecture/ia-config.yaml (agent_preferences.language)
     used_by: [../topics/language-preference.topic.yaml, ../topics/change-language.topic.yaml]
+  - key: contribution_opt_outs
+    list: ../../docs/information-architecture/ia-config.yaml (agent_preferences.contribution_opt_outs)
+    used_by: [../topics/no-answer-found.topic.yaml, power-platform kb_ContributionReminderSweep flow]
+  - key: contribution_follow_ups
+    list: ../../docs/information-architecture/ia-config.yaml (agent_preferences.contribution_follow_ups)
+    used_by: [../topics/no-answer-found.topic.yaml, power-platform kb_ContributionReminderSweep flow, power-platform kb_SubmissionIntakeOrResubmit flow (handoff)]
+
+# FR-12: asking a user who got no answer to contribute one, without
+# nagging. See docs/requirements/contribution-follow-up-design-note.md
+# for the full design (the request, the two-level opt-out, the
+# one-shot follow-up reminder, and the handoff into file_submission
+# below) and grounding-configuration.md's Part 3 for the fixed
+# no-answer-found wording this builds on top of, unchanged.
+contribution_followup:
+  policy: ../../docs/information-architecture/ia-config.yaml (contribution_followup_policy)
+  topic: ../topics/no-answer-found.topic.yaml
+  reminder_flow: ../../power-platform/solutions/KnowledgeAssistant/src/Workflows/kb_ContributionReminderSweep-00000000-aaaa-bbbb-cccc-000000000015.json
+  design_note: ../../docs/requirements/contribution-follow-up-design-note.md
 
 # The agent-level system prompt (Agent settings > Generative AI >
 # Instructions in the maker portal). Grounding/citation/no-answer/
@@ -136,7 +154,13 @@ actions:
       to a live flow. The same flow (submissionId populated) also
       handles resubmission after a "Return for correction" outcome —
       the "Check submission status" topic should offer a resubmit
-      path using it, not a separate action.
+      path using it, not a separate action. On a FRESH submission
+      only, the flow also closes the loop with contribution_followup
+      above: if this submitter has an outstanding follow-up offer
+      (agent_preferences.contribution_follow_ups, Status Pending or
+      Reminded), it's marked Fulfilled and linked to this submission
+      — see the contribution-follow-up design note's "Handoff into
+      the submission workflow" section.
 
 conversation_start:
   topic: ../topics/conversation-start.topic.yaml

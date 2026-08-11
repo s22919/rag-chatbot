@@ -245,6 +245,41 @@
                   }
                 },
                 "runAfter": { "Update_Submission_CurrentLibraryPath": ["Succeeded"] }
+              },
+              "Get_Pending_Contribution_FollowUp": {
+                "type": "OpenApiConnection",
+                "description": "The contribution-follow-up handoff (docs/requirements/contribution-follow-up-design-note.md) -- FRESH submissions only, never resubmissions (this action only exists in the Condition_Is_Resubmission 'else' branch). Looks for AT MOST ONE outstanding follow-up row for this submitter, regardless of which unanswered question it was originally about -- this flow has no reliable way to match 'this file' to 'that specific earlier question,' so it links whichever row is oldest/first returned. A submitter with more than one outstanding follow-up at once will have only one marked Fulfilled by a single submission -- a known imprecision, not a bug, see the design note's Open Items.",
+                "inputs": {
+                  "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "GetItems", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                  "parameters": {
+                    "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], 'org')))?['siteUrl']}",
+                    "table": "ContributionFollowUps",
+                    "$filter": "UserUpn eq '@{triggerBody()?['submitterUpn']}' and (Status eq 'Pending' or Status eq 'Reminded')",
+                    "$top": 1
+                  }
+                },
+                "runAfter": { "Create_History_Submitted": ["Succeeded"] }
+              },
+              "Condition_Has_Pending_FollowUp": {
+                "type": "If",
+                "expression": { "greater": [ "@length(body('Get_Pending_Contribution_FollowUp')?['value'])", 0 ] },
+                "runAfter": { "Get_Pending_Contribution_FollowUp": ["Succeeded"] },
+                "actions": {
+                  "Update_Contribution_FollowUp_Fulfilled": {
+                    "type": "OpenApiConnection",
+                    "inputs": {
+                      "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                      "parameters": {
+                        "dataset": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], 'org')))?['siteUrl']}",
+                        "table": "ContributionFollowUps",
+                        "id": "@{first(body('Get_Pending_Contribution_FollowUp')?['value'])?['ID']}",
+                        "item": { "Status": "Fulfilled", "LinkedSubmissionId": "@{outputs('Compose_New_SubmissionId')}" }
+                      }
+                    },
+                    "runAfter": {}
+                  }
+                },
+                "else": { "actions": {} }
               }
             }
           }

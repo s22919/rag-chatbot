@@ -1,0 +1,297 @@
+# HAND-AUTHORED EXCEPTION — see language-preference.topic.yaml's
+# header for why (same reasoning, same caveats, same reconciliation
+# requirement). Previously this topic was only described in prose
+# (topics/README.md's inventory row) with its fixed wording specified
+# in docs/requirements/grounding-configuration.md's Part 3 — this file
+# is the first time its actual control flow is captured, now that
+# docs/requirements/contribution-follow-up-design-note.md needs real
+# logic (opt-out checks, a cooldown, writing follow-up state) that
+# can't be expressed as prose alone.
+#
+# TRIGGER — fires when Copilot Studio's native generative-answers
+# retrieval finds nothing above its relevance threshold (Tier A in
+# grounding-configuration.md's Part 2). THE EXACT TRIGGER KIND NAME
+# BELOW IS THE LEAST-CONFIDENT LINE IN THIS FILE, more so than
+# anything flagged in the other three hand-authored topics —
+# OnConversationStart and OnRecognizedIntent are well-documented
+# Adaptive Dialog trigger kinds; whether the native "generative
+# answers found nothing" event is exposed as an authorable trigger AT
+# ALL, let alone under this name, is genuinely unconfirmed. If it
+# isn't authorable this way, this topic's logic would need to move
+# into whatever surface (an Assign Response Fallback node, an
+# "escalation" action inside the built-in Generative Answers node,
+# etc.) the maker portal actually exposes for that native event —
+# confirm in the portal before assuming this file's shape is right.
+#
+# Fixed-wording pieces below (the "No —" opener, the closing
+# invitation) are grounding-configuration.md's Part 3, reused
+# verbatim, not re-derived — that document is still the source of
+# truth for that wording; this file just wires it into real actions.
+# Like every other hand-authored topic here, fixed strings are
+# selected by branching on Global.PreferredLanguage (the STORED
+# preference, restored by language-preference.topic.yaml earlier in
+# the conversation), not per-message locale detection — see CLAUDE.md
+# rule 21 and agent-config.yaml's languages.preference.note for why
+# fallback messages specifically are governed by the stored
+# preference, unlike generative prose.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnGenerativeAnswersNoMatch   # UNVERIFIED — see header
+  id: main
+  actions:
+    # --- Part A: the existing fixed Tier-A message (unchanged from
+    # grounding-configuration.md Part 3) ---
+    - kind: ConditionGroup
+      id: sendFixedNoAnswer
+      conditions:
+        - id: isPolish
+          condition: '=Global.PreferredLanguage = "pl"'
+          actions:
+            - kind: SendActivity
+              id: sendNoAnswerPl
+              activity: 'Nie — nie udało się znaleźć zatwierdzonej odpowiedzi na to pytanie w naszej bazie wiedzy.'
+      elseActions:
+        - kind: SendActivity
+          id: sendNoAnswerEn
+          activity: "No — I couldn't find an approved answer to this in our knowledge base."
+
+    # pending_lookup (agent-config.yaml's actions block: NOT
+    # IMPLEMENTED) belongs here, conditionally, before the closing
+    # invitation below — unchanged by this file. When built, its
+    # fixed template output ("A document that may answer this is
+    # awaiting approval by {owner}." / the Polish equivalent in
+    # grounding-configuration.md Part 3) is sent at this point.
+
+    - kind: ConditionGroup
+      id: sendClosingInvitation
+      conditions:
+        - id: isPolishClosing
+          condition: '=Global.PreferredLanguage = "pl"'
+          actions:
+            - kind: SendActivity
+              id: sendClosingPl
+              activity: 'Jeśli znajdziesz odpowiedź samodzielnie, możesz przesłać ją jako plik tekstowy, aby trafiła do bazy wiedzy dla innych.'
+      elseActions:
+        - kind: SendActivity
+          id: sendClosingEn
+          activity: "If you find the answer yourself, feel free to submit it as a text file so it can be added for others."
+
+    # --- Part B: the interactive contribution-follow-up offer
+    # (docs/requirements/contribution-follow-up-design-note.md) ---
+    - kind: InvokeConnectorAction
+      id: getOptOutStatus
+      connectionReference: kb_SharedSharePointOnline
+      operationId: GetItems
+      apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+      inputs:
+        dataset: "https://<tenant>.sharepoint.com/sites/kb-org"   # org scope's site, same fixed reference as language-preference.topic.yaml — substitute the real hostname per environment
+        table: ContributionOptOuts
+        filter: "UserUpn eq '@{System.User.PrincipalName}'"
+      output: Topic.OptOutResult
+
+    - kind: ConditionGroup
+      id: branchOnOptOut
+      conditions:
+        - id: isOptedOut
+          condition: "=CountRows(Topic.OptOutResult.value) > 0"
+          actions: []
+          # Opted out permanently — end here. No interactive offer,
+          # no new row anywhere, nothing beyond Part A above (which
+          # every no-answer-found turn still gets, opted out or not
+          # — the static invitation isn't part of what opting out
+          # suppresses, only the interactive offer is).
+      elseActions:
+        - kind: InvokeConnectorAction
+          id: getRecentAsk
+          connectionReference: kb_SharedSharePointOnline
+          operationId: GetItems
+          apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+          inputs:
+            dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+            table: ContributionFollowUps
+            filter: "UserUpn eq '@{System.User.PrincipalName}' and RequestedDate ge '@{AddDays(Now(), -30)}'"
+            # -30: agent_preferences.contribution_followup_policy.
+            # ask_cooldown_days, hardcoded here because this Topic
+            # cannot read ia-config.yaml at runtime any more than a
+            # flow can (see the design note's "Frequency cap"
+            # section) — if that value ever changes, this line has
+            # to change too, by hand, same manual-sync posture
+            # workflow_policy already carries for the flows.
+            # Matches ANY status, including Declined — a declined
+            # offer still counts toward the cooldown, see the design
+            # note's "Opt-out" section for why.
+          output: Topic.RecentAskResult
+
+        - kind: ConditionGroup
+          id: branchOnCooldown
+          conditions:
+            - id: withinCooldown
+              condition: "=CountRows(Topic.RecentAskResult.value) > 0"
+              actions: []
+              # Asked (or offered-and-declined) within the last 30
+              # days already — skip the interactive offer silently
+              # this time. This is the actual anti-nagging throttle.
+          elseActions:
+            - kind: ConditionGroup
+              id: askOfferQuestion
+              conditions:
+                - id: isPolishOffer
+                  condition: '=Global.PreferredLanguage = "pl"'
+                  actions:
+                    - kind: SendActivity
+                      id: sendOfferPl
+                      activity: 'Czy chcesz otrzymać przypomnienie za około dwa tygodnie, jeśli do tego czasu nie prześlesz odpowiedzi?'
+                    - kind: Question
+                      id: captureOfferChoicePl
+                      variable: Topic.OfferChoice
+                      alwaysPrompt: true
+                      entity:
+                        kind: ClosedListEntity
+                        items:
+                          - id: yes
+                            displayName: "Tak, przypomnij mi"
+                          - id: no_thanks
+                            displayName: "Nie, dziękuję"
+                          - id: dont_ask_again
+                            displayName: "Nie pytaj mnie więcej"
+              elseActions:
+                - kind: SendActivity
+                  id: sendOfferEn
+                  activity: "Would you like a reminder in about two weeks if you haven't submitted an answer to this by then?"
+                - kind: Question
+                  id: captureOfferChoiceEn
+                  variable: Topic.OfferChoice
+                  alwaysPrompt: true
+                  entity:
+                    kind: ClosedListEntity
+                    items:
+                      - id: yes
+                        displayName: "Yes, remind me"
+                      - id: no_thanks
+                        displayName: "No thanks"
+                      - id: dont_ask_again
+                        displayName: "Don't ask me again"
+
+            # Branch on the answer. Every branch writes a
+            # ContributionFollowUps row EXCEPT dont_ask_again, which
+            # writes to ContributionOptOuts instead — see the design
+            # note's "Opt-out — two levels" section for why these are
+            # two different lists, not a boolean on one row.
+            - kind: ConditionGroup
+              id: handleOfferChoice
+              conditions:
+                - id: choseYes
+                  condition: '=Topic.OfferChoice = "yes"'
+                  actions:
+                    - kind: InvokeConnectorAction
+                      id: createFollowUpPending
+                      connectionReference: kb_SharedSharePointOnline
+                      operationId: PostItem_V2
+                      apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+                      inputs:
+                        dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+                        table: ContributionFollowUps
+                        item:
+                          UserUpn: "=System.User.PrincipalName"
+                          QuestionText: "=System.Activity.Text"
+                          RequestedDate: "=Now()"
+                          RemindAfterDate: "=AddDays(Now(), 14)"
+                          # 14: contribution_followup_policy.reminder_delay_days,
+                          # hardcoded here for the same reason
+                          # ask_cooldown_days is above.
+                          Status: Pending
+                    - kind: ConditionGroup
+                      id: confirmYes
+                      conditions:
+                        - id: confirmYesPl
+                          condition: '=Global.PreferredLanguage = "pl"'
+                          actions:
+                            - kind: SendActivity
+                              id: sendConfirmYesPl
+                              activity: 'Dobrze — jeśli do tego czasu nie pojawi się zgłoszenie, przypomnienie zostanie wysłane za około dwa tygodnie.'
+                      elseActions:
+                        - kind: SendActivity
+                          id: sendConfirmYesEn
+                          activity: "Got it — I'll check back with you in about two weeks if I don't see a submission."
+                - id: choseNoThanks
+                  condition: '=Topic.OfferChoice = "no_thanks"'
+                  actions:
+                    - kind: InvokeConnectorAction
+                      id: createFollowUpDeclined
+                      connectionReference: kb_SharedSharePointOnline
+                      operationId: PostItem_V2
+                      apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+                      inputs:
+                        dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+                        table: ContributionFollowUps
+                        item:
+                          UserUpn: "=System.User.PrincipalName"
+                          QuestionText: "=System.Activity.Text"
+                          RequestedDate: "=Now()"
+                          Status: Declined
+                          # No RemindAfterDate — this row exists only
+                          # to make the cooldown check above find it
+                          # next time, never to schedule a reminder.
+                    - kind: ConditionGroup
+                      id: confirmNoThanks
+                      conditions:
+                        - id: confirmNoThanksPl
+                          condition: '=Global.PreferredLanguage = "pl"'
+                          actions:
+                            - kind: SendActivity
+                              id: sendConfirmNoThanksPl
+                              activity: 'Bez problemu — dokument można przesłać w każdej chwili, mówiąc „prześlij dokument”.'
+                      elseActions:
+                        - kind: SendActivity
+                          id: sendConfirmNoThanksEn
+                          activity: 'No problem — you can always submit a document any time by saying "submit a document."'
+              elseActions:
+                # dont_ask_again — the only remaining choice.
+                - kind: InvokeConnectorAction
+                  id: createOptOut
+                  connectionReference: kb_SharedSharePointOnline
+                  operationId: PostItem_V2
+                  apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+                  inputs:
+                    dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+                    table: ContributionOptOuts
+                    item:
+                      UserUpn: "=System.User.PrincipalName"
+                      OptedOutDate: "=Now()"
+                - kind: ConditionGroup
+                  id: confirmOptOut
+                  conditions:
+                    - id: confirmOptOutPl
+                      condition: '=Global.PreferredLanguage = "pl"'
+                      actions:
+                        - kind: SendActivity
+                          id: sendConfirmOptOutPl
+                          activity: 'Rozumiem — nie będę więcej o to pytać.'
+                  elseActions:
+                    - kind: SendActivity
+                      id: sendConfirmOptOutEn
+                      activity: "Understood — I won't ask about this again."
+
+# ---------------------------------------------------------------------
+# Least-confident pieces, beyond the trigger kind already flagged at
+# the top of this file (shared caveats with the other three
+# hand-authored topics — schema shape, System.User.PrincipalName,
+# ClosedListEntity, InvokeConnectorAction/connection-reference reuse —
+# not repeated here):
+#
+#   1. System.Activity.Text as the way to read the user's own
+#      triggering utterance (captured into QuestionText) — unverified;
+#      may need a different system variable or may not be available
+#      at all inside a fallback-triggered topic the way it would be
+#      inside a normally-recognized-intent topic.
+#   2. Whether a ConditionGroup's "actions: []" (the isOptedOut and
+#      withinCooldown branches above) is valid shorthand for "do
+#      nothing, fall through to whatever's after this ConditionGroup"
+#      versus needing an explicit EndDialog/GotoAction to actually
+#      stop the topic here — if the former isn't valid, both of those
+#      branches need an explicit terminating action instead.
+#   3. Whether AddDays/Now() are the correct Power Fx function names
+#      available inside a Topic's OData $filter/item expressions,
+#      versus needing a different date-arithmetic surface entirely.
+# ---------------------------------------------------------------------

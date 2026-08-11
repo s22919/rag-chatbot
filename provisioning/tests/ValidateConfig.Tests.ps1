@@ -59,4 +59,33 @@ Describe 'Test-KbGovernanceRules' {
         $failures = Test-KbGovernanceRules -Config $config
         $failures | Should -Contain "agent_preferences.language.fields key '$($dupe.key)' is listed more than once."
     }
+
+    It 'fails when agent_preferences.contribution_follow_ups.fields is emptied out' {
+        $config = Get-KbConfig
+        $config.agent_preferences.contribution_follow_ups.fields = @()
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "agent_preferences.contribution_follow_ups.fields must not be empty."
+    }
+
+    It 'fails when an agent_preferences.contribution_opt_outs field key is duplicated' {
+        $config = Get-KbConfig
+        $dupe = $config.agent_preferences.contribution_opt_outs.fields[0]
+        $config.agent_preferences.contribution_opt_outs.fields += $dupe
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "agent_preferences.contribution_opt_outs.fields key '$($dupe.key)' is listed more than once."
+    }
+
+    It 'fails when contribution_followup_policy.ask_cooldown_days is zero or negative' {
+        $config = Get-KbConfig
+        $config.contribution_followup_policy.ask_cooldown_days = 0
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "contribution_followup_policy.ask_cooldown_days (0) must be a positive integer."
+    }
+
+    It 'fails when contribution_followup_policy.reminder_delay_days is zero or negative' {
+        $config = Get-KbConfig
+        $config.contribution_followup_policy.reminder_delay_days = -1
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "contribution_followup_policy.reminder_delay_days (-1) must be a positive integer."
+    }
 }

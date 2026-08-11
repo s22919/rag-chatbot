@@ -1,0 +1,154 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "kb_SharedSharePointOnline": {
+        "connectionName": "kb_SharedSharePointOnline",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedTeams": {
+        "connectionName": "kb_SharedTeams",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_teams",
+        "tier": "NotSpecified"
+      },
+      "kb_SharedCommonDataService": {
+        "connectionName": "kb_SharedCommonDataService",
+        "source": "Embedded",
+        "id": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps",
+        "tier": "NotSpecified"
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": { "defaultValue": {}, "type": "Object" }
+      },
+      "triggers": {
+        "Daily_Recurrence": {
+          "type": "Recurrence",
+          "recurrence": { "frequency": "Day", "interval": 1, "startTime": "2026-01-01T07:00:00Z", "timeZone": "UTC" },
+          "description": "The ONE-SHOT contribution follow-up reminder -- see docs/requirements/contribution-follow-up-design-note.md. Sends at most once per ContributionFollowUps row, ever: after this flow marks a row Reminded (or Cancelled, if the user opted out since asking), it never touches that row again. This flow is NOT the anti-nagging control for how often a user is ASKED to opt in in the first place -- that cooldown (agent_preferences.contribution_followup_policy.ask_cooldown_days) is enforced by no-answer-found.topic.yaml at ask-time, before a row here ever exists."
+        }
+      },
+      "actions": {
+        "Get_ScopeSiteConfig": {
+          "type": "OpenApiConnection",
+          "description": "UNVERIFIED shape -- see kb_SubmissionIntakeOrResubmit's equivalent action and the solution README. Only reads kb_ScopeSiteConfigJson: this flow needs the org scope's site specifically (ContributionFollowUps/ContributionOptOuts are a single global list pair, same site as UserLanguagePreferences -- see the design note), not a per-scope loop, so no other environment variable is needed here.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedCommonDataService", "operationId": "ListRecords", "apiId": "/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps" },
+            "parameters": {
+              "entityName": "environmentvariabledefinitions",
+              "$filter": "schemaname eq 'kb_ScopeSiteConfigJson'",
+              "$expand": "environmentvariabledefinition_environmentvariablevalue($select=value)"
+            }
+          },
+          "runAfter": {}
+        },
+        "Parse_ScopeSiteConfig": {
+          "type": "ParseJson",
+          "inputs": {
+            "content": "@first(filter(outputs('Get_ScopeSiteConfig')?['body/value'], d => equals(d?['schemaname'], 'kb_ScopeSiteConfigJson')))?['environmentvariabledefinition_environmentvariablevalue']?[0]?['value']",
+            "schema": {
+              "type": "array",
+              "items": { "type": "object", "properties": { "scopePath": { "type": "string" }, "siteUrl": { "type": "string" }, "administratorGroupId": { "type": "string" } } }
+            }
+          },
+          "runAfter": { "Get_ScopeSiteConfig": ["Succeeded"] }
+        },
+        "Compose_OrgSiteUrl": {
+          "type": "Compose",
+          "inputs": "@{first(filter(body('Parse_ScopeSiteConfig'), item => equals(item?['scopePath'], 'org')))?['siteUrl']}",
+          "runAfter": { "Parse_ScopeSiteConfig": ["Succeeded"] }
+        },
+        "Get_Due_Reminders": {
+          "type": "OpenApiConnection",
+          "description": "UNVERIFIED OData date-literal syntax -- 'RemindAfterDate le <value>' quoted as a plain string here, matching this repo's one other dynamic-value $filter example (kb_SubmissionIntakeOrResubmit's SubmissionId lookup), but SharePoint's connector may require an unquoted datetime literal or a different comparison form for a DateTime column specifically. Confirm against a real list before trusting this filter to actually narrow anything -- a wrong filter here fails open (returns too much, e.g. not-yet-due rows) rather than failing loudly.",
+          "inputs": {
+            "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "GetItems", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+            "parameters": {
+              "dataset": "@{outputs('Compose_OrgSiteUrl')}",
+              "table": "ContributionFollowUps",
+              "$filter": "Status eq 'Pending' and RemindAfterDate le '@{utcNow()}'"
+            }
+          },
+          "runAfter": { "Compose_OrgSiteUrl": ["Succeeded"] }
+        },
+        "Apply_to_each_Due_Reminder": {
+          "type": "Foreach",
+          "foreach": "@body('Get_Due_Reminders')?['value']",
+          "runAfter": { "Get_Due_Reminders": ["Succeeded"] },
+          "actions": {
+            "Get_OptOut_Check": {
+              "type": "OpenApiConnection",
+              "description": "Re-checked live, not assumed from Status alone -- a user can opt out AFTER agreeing to a reminder but BEFORE this sweep runs. Respecting that opt-out here, not just at ask-time, is the whole point of rule 22-style 'the opt-out must actually stop things, not just stop new asks.'",
+              "inputs": {
+                "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "GetItems", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                "parameters": {
+                  "dataset": "@{outputs('Compose_OrgSiteUrl')}",
+                  "table": "ContributionOptOuts",
+                  "$filter": "UserUpn eq '@{items('Apply_to_each_Due_Reminder')?['UserUpn']}'"
+                }
+              },
+              "runAfter": {}
+            },
+            "Condition_Opted_Out_Since_Asking": {
+              "type": "If",
+              "expression": { "greater": [ "@length(body('Get_OptOut_Check')?['value'])", 0 ] },
+              "runAfter": { "Get_OptOut_Check": ["Succeeded"] },
+              "actions": {
+                "Update_Status_Cancelled": {
+                  "type": "OpenApiConnection",
+                  "inputs": {
+                    "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                    "parameters": {
+                      "dataset": "@{outputs('Compose_OrgSiteUrl')}",
+                      "table": "ContributionFollowUps",
+                      "id": "@{items('Apply_to_each_Due_Reminder')?['ID']}",
+                      "item": { "Status": "Cancelled" }
+                    }
+                  },
+                  "runAfter": {}
+                }
+              },
+              "else": {
+                "actions": {
+                  "Try_Send_Reminder": {
+                    "type": "OpenApiConnection",
+                    "inputs": {
+                      "host": { "connectionName": "kb_SharedTeams", "operationId": "PostMessageToConversation", "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams" },
+                      "parameters": {
+                        "recipient": "@{items('Apply_to_each_Due_Reminder')?['UserUpn']}",
+                        "messageBody": "@{concat('Hi -- a couple of weeks ago you asked \"', items('Apply_to_each_Due_Reminder')?['QuestionText'], '\" and I did not have an approved answer. If you have found it since, I would love it if you could submit it as a text file so it helps the next person who asks -- just say \"submit a document\" to me any time.')}"
+                      }
+                    },
+                    "runAfter": {},
+                    "runtimeConfiguration": { "actionAudiences": { "operationOptions": "ContinueOnFailure" } }
+                  },
+                  "Update_Status_Reminded": {
+                    "type": "OpenApiConnection",
+                    "description": "Runs regardless of whether Try_Send_Reminder actually succeeded -- a failed notification does not get retried tomorrow. This is the one-shot guarantee: this row is never revisited by this flow again either way. A failed send is not separately logged anywhere (no ContributionFollowUpHistory list exists, unlike WorkflowSubmissionHistory) -- a deliberate scope simplification for this lighter-weight feature, flagged in the design note's Open Items, not silently dropped.",
+                    "inputs": {
+                      "host": { "connectionName": "kb_SharedSharePointOnline", "operationId": "PatchItem", "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline" },
+                      "parameters": {
+                        "dataset": "@{outputs('Compose_OrgSiteUrl')}",
+                        "table": "ContributionFollowUps",
+                        "id": "@{items('Apply_to_each_Due_Reminder')?['ID']}",
+                        "item": { "Status": "Reminded", "ReminderSentDate": "@utcNow()" }
+                      }
+                    },
+                    "runAfter": { "Try_Send_Reminder": ["Succeeded", "Failed", "Skipped", "TimedOut"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "outputs": {}
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

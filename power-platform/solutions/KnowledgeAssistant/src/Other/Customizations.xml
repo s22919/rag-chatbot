@@ -51,6 +51,15 @@
         <Description description="Child flow, called only by kb_SubmitterSlaEscalationSweep. Posts the bounded 3-way decision (Approve as-is / Reject / Withdraw on behalf) with a native approval timeout; auto-expires to ExpiredNoResubmission if nobody responds in time." languagecode="1033" />
       </Descriptions>
     </Workflow>
+    <Workflow WorkflowId="{00000000-aaaa-bbbb-cccc-000000000015}" Name="kb_ContributionReminderSweep" Category="5" Mode="0" Scope="4" OnDemand="0" TriggerOnCreate="0" TriggerOnDelete="0" AsyncAutodelete="0" StateCode="1" StatusCode="2" RunAs="1" IsTransacted="1" IntroducedVersion="1.0.0.0" IsCustomizable="1" BusinessProcessType="0" PrimaryEntity="none">
+      <JsonFileName>Workflows/kb_ContributionReminderSweep-00000000-aaaa-bbbb-cccc-000000000015.json</JsonFileName>
+      <LocalizedNames>
+        <LocalizedName description="kb_ContributionReminderSweep" languagecode="1033" />
+      </LocalizedNames>
+      <Descriptions>
+        <Description description="Daily recurrence. One-shot follow-up reminder for users who opted in when the no-answer-found topic offered one; re-checks ContributionOptOuts live before sending so a since-opted-out user is never messaged. See docs/requirements/contribution-follow-up-design-note.md." languagecode="1033" />
+      </Descriptions>
+    </Workflow>
   </Workflows>
   <connectionreferences>
     <connectionreference connectionreferencelogicalname="kb_SharedSharePointOnline">

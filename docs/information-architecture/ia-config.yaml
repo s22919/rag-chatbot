@@ -446,6 +446,100 @@ agent_preferences:
         type: Choice
         choices: [Prompted, ChangedByUser]
 
+  # -----------------------------------------------------------------
+  # Contribution follow-up (FR-12): asking a user who got no answer to
+  # submit one later. Two lists, not one — deliberately separate
+  # cardinalities, same reasoning workflow_lists already applies to
+  # its own two-list split. contribution_opt_outs is at most one row
+  # per user (a durable fact about a PERSON: "never ask me").
+  # contribution_follow_ups is zero-to-many rows per user (a fact
+  # about a specific REQUEST: "this person agreed to a reminder about
+  # this particular unanswered question"). Cramming both into one row
+  # shape would force one of the two cardinalities to be wrong. Both
+  # sited in the org scope, same as agent_preferences.language, same
+  # reasoning (a single global list, not per-scope — see that block's
+  # comment above; both are facts about people/requests, not about a
+  # scope's content). See docs/requirements/
+  # contribution-follow-up-design-note.md for the full design,
+  # including the frequency cap that keeps this from becoming nagging.
+  # -----------------------------------------------------------------
+  contribution_opt_outs:
+    site_scope: org
+    internal_name: ContributionOptOuts
+    display_name: "Contribution Opt-Outs"
+    note: "Existence of a row for a UPN means that user must never be offered the contribution follow-up prompt again — checked at ask-time (no-answer-found.topic.yaml) AND again at reminder-send-time (kb_ContributionReminderSweep), since a user can opt out after already agreeing to a reminder. No opt-back-in path exists (see the design note's Open Items) — a human would delete the row."
+    fields:
+      - key: user_upn
+        display_name: "User UPN"
+        type: Text
+        required: true
+        note: "Lookup key, same Text-not-PersonOrGroup reasoning as agent_preferences.language.user_upn."
+      - key: opted_out_date
+        display_name: "Opted Out Date"
+        type: DateTime
+        required: true
+
+  contribution_follow_ups:
+    site_scope: org
+    internal_name: ContributionFollowUps
+    display_name: "Contribution Follow-Ups"
+    note: "One row per accepted follow-up offer. Written by no-answer-found.topic.yaml (Create, Status=Pending), read/updated by kb_ContributionReminderSweep (Status Pending->Reminded or ->Cancelled) and by kb_SubmissionIntakeOrResubmit's fresh-submission handoff (Status ->Fulfilled, LinkedSubmissionId set) — see the design note's 'Handoff into the submission workflow' section."
+    fields:
+      - key: user_upn
+        display_name: "User UPN"
+        type: Text
+        required: true
+      - key: question_text
+        display_name: "Question Text"
+        type: Note
+        note: "The user's own unanswered question, captured verbatim at ask-time so the eventual reminder message has context. Free text from the user, same category of content as WorkflowSubmissionHistory.comment -- never exposed to the FR-8b Action, same reasoning as that field."
+      - key: requested_date
+        display_name: "Requested Date"
+        type: DateTime
+        required: true
+        note: "Written whenever the user is actually OFFERED the interactive prompt, regardless of their answer -- including Status=Declined (see below). This is what agent_preferences.contribution_followup_policy.ask_cooldown_days actually checks against; without a row for a declined offer too, a user who keeps saying 'no thanks' would be re-asked on every single no-answer-found event, which is exactly the nagging this list exists to prevent."
+      - key: remind_after_date
+        display_name: "Remind After Date"
+        type: DateTime
+        note: "requested_date + contribution_followup_policy.reminder_delay_days, computed once at ask-time by the Topic -- the sweep flow just compares against this, it does not recompute the delay. Blank for Status=Declined rows -- no reminder is ever scheduled for a declined offer, only the requested_date (for the cooldown check) matters there."
+      - key: status
+        display_name: "Status"
+        type: Choice
+        choices: [Pending, Declined, Reminded, Fulfilled, Cancelled]
+        required: true
+        note: "Declined/Reminded/Cancelled are all terminal -- the sweep only ever acts on Pending rows, and never revisits a row twice once it leaves that state. That terminality is the anti-nagging guarantee for the reminder itself; ask_cooldown_days (checked against requested_date, any status) is the separate guarantee for how often the OFFER can be repeated at all."
+      - key: reminder_sent_date
+        display_name: "Reminder Sent Date"
+        type: DateTime
+      - key: linked_submission_id
+        display_name: "Linked Submission Id"
+        type: Text
+        note: "Set by the handoff when this follow-up is Fulfilled -- foreign key to workflow_lists.submissions, not enforced referentially (same as every other cross-list reference in this config)."
+
+# ---------------------------------------------------------------------
+# Contribution follow-up policy: the two numbers that keep FR-12's
+# "ask the user to contribute" from becoming nagging. Same
+# runtime-mirror relationship to the Power Platform solution as
+# workflow_policy below -- ask_cooldown_days is read directly by
+# no-answer-found.topic.yaml (a Topic, which cannot read this file at
+# runtime any more than a flow can -- see workflow_policy's comment),
+# so it's baked into that Topic's own logic as a documented constant,
+# not live-read. reminder_delay_days IS mirrored as an environment
+# variable-equivalent value, but only indirectly: it's applied once,
+# by the Topic, when computing remind_after_date at ask-time -- the
+# sweep flow itself never reads this number, only the already-computed
+# date, so it needed no new environment variable of its own (see
+# kb_ContributionReminderSweep's own description).
+#
+# Both are reasonable defaults chosen for this task, NOT separately
+# confirmed the same way workflow_policy's original values were
+# (2026-08-07 sign-off) -- same unconfirmed-placeholder posture as
+# escalation_decision_timeout_days.
+# ---------------------------------------------------------------------
+contribution_followup_policy:
+  ask_cooldown_days: 30    # minimum gap between offering the interactive follow-up prompt to the same user, regardless of how many separate no-answer-found events they trigger in between
+  reminder_delay_days: 14  # matches workflow_policy.submitter_correction_sla_days for consistency, not independently derived
+
 # ---------------------------------------------------------------------
 # Workflow policy: the SLA/escalation values the approval flow reads.
 # Confirmed 2026-08-07 (see docs/requirements/file-submission-workflow-
@@ -588,3 +682,7 @@ governance_rules:
     statement: "workflow_lists.retention.delete_after_days must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days — an accountability record for a decision must outlive the content that decision was about, or the audit trail can't do its job. See ADR 0003."
   - id: agent-preference-list-has-fields
     statement: "agent_preferences.language must declare at least one field, and every field key must be unique — same non-empty/non-duplicate discipline as workflow-lists-have-fields, applied to this list too."
+  - id: contribution-followup-lists-have-fields
+    statement: "agent_preferences.contribution_opt_outs and agent_preferences.contribution_follow_ups must each declare at least one field, and every field key must be unique within its list — same discipline as workflow-lists-have-fields and agent-preference-list-has-fields, applied to these two lists too."
+  - id: contribution-followup-policy-sane
+    statement: "contribution_followup_policy.ask_cooldown_days and reminder_delay_days must both be positive integers — a zero or negative cooldown/delay is a configuration error (it would mean 'ask every single time' or 'remind in the past'), not a valid edge case."

@@ -217,6 +217,28 @@ function Test-KbGovernanceRules {
         }
     }
 
+    # contribution-followup-lists-have-fields
+    foreach ($listKey in @('contribution_opt_outs', 'contribution_follow_ups')) {
+        $cfFields = @($Config.agent_preferences.$listKey.fields)
+        if ($cfFields.Count -eq 0) {
+            $failures += "agent_preferences.$listKey.fields must not be empty."
+        } else {
+            $dupeCfFields = $cfFields | ForEach-Object { $_.key } | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }
+            foreach ($dupe in $dupeCfFields) {
+                $failures += "agent_preferences.$listKey.fields key '$dupe' is listed more than once."
+            }
+        }
+    }
+
+    # contribution-followup-policy-sane
+    $cfPolicy = $Config.contribution_followup_policy
+    if ($cfPolicy.ask_cooldown_days -le 0) {
+        $failures += "contribution_followup_policy.ask_cooldown_days ($($cfPolicy.ask_cooldown_days)) must be a positive integer."
+    }
+    if ($cfPolicy.reminder_delay_days -le 0) {
+        $failures += "contribution_followup_policy.reminder_delay_days ($($cfPolicy.reminder_delay_days)) must be a positive integer."
+    }
+
     return $failures
 }
 
@@ -1431,6 +1453,31 @@ function Get-KbExpectedLanguagePreferenceListPermissions {
     return @([PSCustomObject]@{ Role = 'administrator'; PermissionLevel = $adminRole.sharepoint_permission_level })
 }
 
+function Get-KbExpectedContributionFollowUpListPermissions {
+    <#
+        Expected {Role; PermissionLevel} pairs for BOTH
+        ContributionOptOuts and ContributionFollowUps (ia-config.yaml's
+        agent_preferences.contribution_opt_outs/contribution_follow_ups)
+        — same org-scope-administrator-only, Full Control shape as
+        Get-KbExpectedLanguagePreferenceListPermissions, and the same
+        reasoning: both lists are global, sited in the org scope, and
+        no department/team administrator has a legitimate reason to
+        browse another department's users' opt-out status or the free
+        text of their unanswered questions (ContributionFollowUps.
+        question_text is user free text, same exposure-risk category
+        as WorkflowSubmissionHistory.comment).
+
+        One function for both lists, not two, since the expected
+        permissions are identical — 20-provision-contribution-followup-
+        store.ps1 calls this once per list, same shared-source pattern
+        as every other Get-KbExpected*Permissions function.
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $adminRole = $Config.permission_roles.administrator
+    return @([PSCustomObject]@{ Role = 'administrator'; PermissionLevel = $adminRole.sharepoint_permission_level })
+}
+
 function Get-KbPermissionDiff {
     <#
         Pure diff between a securable object's CURRENT role
@@ -2514,4 +2561,5 @@ Export-ModuleMember -Function `
     Get-KbAdminMembershipDrift, `
     New-KbListField, `
     Get-KbExpectedWorkflowListPermissions, `
-    Get-KbExpectedLanguagePreferenceListPermissions
+    Get-KbExpectedLanguagePreferenceListPermissions, `
+    Get-KbExpectedContributionFollowUpListPermissions

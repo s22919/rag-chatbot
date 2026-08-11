@@ -55,6 +55,7 @@
       <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000012}" behavior="0" />
       <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000013}" behavior="0" />
       <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000014}" behavior="0" />
+      <RootComponent type="29" id="{00000000-aaaa-bbbb-cccc-000000000015}" behavior="0" />
     </RootComponents>
     <MissingDependencies />
   </SolutionManifest>
