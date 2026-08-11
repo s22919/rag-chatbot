@@ -86,6 +86,24 @@ knowledge_sources:
     - state: archive
       reason: "agent_reachable is structurally false. Never registered. CLAUDE.md rule 2."
 
+# Two maker-portal toggles, set by hand — no cmdlet/API in this repo
+# provisions either, unlike almost everything else agent-config.yaml
+# points at. See docs/requirements/grounding-configuration.md's Part 1
+# for the specific settings, current best-understanding location in
+# the portal, and why both are required (they close two DIFFERENT
+# content-origin gaps, not the same one twice). Nothing detects if
+# either drifts back on after initial setup — see that document's
+# "Drift" section before assuming a one-time setup is durable.
+grounding_settings:
+  general_knowledge: must_be_off
+  web_search: must_be_off
+  config_reference: ../../docs/requirements/grounding-configuration.md
+  note: >
+    Verified only by human inspection today. Not covered by
+    15-detect-drift.ps1 or any other script in this repo — Copilot
+    Studio's own agent configuration has no PnP/Graph/Power Platform
+    API surface this repo's provisioning scripts can reach.
+
 # Actions (tools) the agent can call, beyond generative-answers
 # grounding.
 actions:
