@@ -18,12 +18,36 @@ languages:
   additional:
     - pl-PL
   note: >
-    Generative answers match whatever language the user typed in.
-    Static Topic text (greeting, fallback messages, button labels)
-    needs a per-language authored variant in Copilot Studio's
-    multi-language settings — see adaptive-cards/ for the EN/PL
-    greeting card pair as the authored-content pattern to follow for
-    every other static message.
+    Generative answers match whatever language the user typed in, per
+    turn — this is separate from, and doesn't depend on, the stored
+    preference below. Static Topic text (greeting, fallback messages,
+    button labels) needs a per-language authored variant in Copilot
+    Studio's multi-language settings — see adaptive-cards/ for the
+    EN/PL greeting card pair as the authored-content pattern to follow
+    for every other static message.
+  preference:
+    stored_in: ../../docs/information-architecture/ia-config.yaml (agent_preferences.language)
+    asked_by: ../topics/language-preference.topic.yaml
+    changed_by: ../topics/change-language.topic.yaml
+    design_note: ../../docs/requirements/language-preference-design-note.md
+    note: >
+      What the stored preference actually governs: deterministic
+      Topic-authored text (greeting, fallback messages, these two
+      topics' own prompts), NOT generative prose, which already
+      matches the current message's language per the note above
+      regardless of what's stored. See the design note's "Enforcement"
+      table for the full breakdown of what's guaranteed here versus
+      what depends on the model.
+
+# Data stores the agent reads/writes directly (via native connector
+# actions inside a Topic), as distinct from knowledge_sources below —
+# never registered as a knowledge source, never retrieved as grounding
+# content, same non-content-data category workflow_lists already
+# occupies (CLAUDE.md rule 4's reasoning, applied here too).
+state_stores:
+  - key: language_preference
+    list: ../../docs/information-architecture/ia-config.yaml (agent_preferences.language)
+    used_by: [../topics/language-preference.topic.yaml, ../topics/change-language.topic.yaml]
 
 # The agent-level system prompt (Agent settings > Generative AI >
 # Instructions in the maker portal). Grounding/citation/no-answer/

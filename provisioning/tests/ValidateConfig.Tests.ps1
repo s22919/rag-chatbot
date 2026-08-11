@@ -44,4 +44,19 @@ Describe 'Test-KbGovernanceRules' {
         $failures = Test-KbGovernanceRules -Config $config
         $failures | Should -Contain "workflow_lists.retention.delete_after_days ($archiveDays) must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days ($archiveDays) — see ADR 0003."
     }
+
+    It 'fails when agent_preferences.language.fields is emptied out' {
+        $config = Get-KbConfig
+        $config.agent_preferences.language.fields = @()
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "agent_preferences.language.fields must not be empty."
+    }
+
+    It 'fails when an agent_preferences.language field key is duplicated' {
+        $config = Get-KbConfig
+        $dupe = $config.agent_preferences.language.fields[0]
+        $config.agent_preferences.language.fields += $dupe
+        $failures = Test-KbGovernanceRules -Config $config
+        $failures | Should -Contain "agent_preferences.language.fields key '$($dupe.key)' is listed more than once."
+    }
 }

@@ -1,0 +1,172 @@
+# HAND-AUTHORED EXCEPTION — see language-preference.topic.yaml's
+# header for why (same reasoning, same caveats, same reconciliation
+# requirement before trusting this against a real tenant). Backs
+# docs/requirements/language-preference-design-note.md's
+# "Mid-conversation switching" section.
+#
+# USER-FACING TOPIC — reachable two ways, deliberately:
+#   1. Fixed trigger phrases (below), for a guaranteed match.
+#   2. The `description` field, which generative orchestration uses
+#      for SEMANTIC topic selection — lets an in-context request that
+#      doesn't match any fixed phrase ("actually, could we do this in
+#      Polish?") still reach this topic. See the design note's
+#      explanation of why this boundary (utterances ABOUT changing
+#      language) is deliberately narrower than "any utterance typed
+#      in the other language" — a single off-language message should
+#      get an off-language ANSWER (native per-turn behavior, no
+#      change here), not a silent change to the STORED preference.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  description: >-
+    The user wants to change what language the assistant responds in,
+    or expresses that they would prefer to continue this conversation
+    in a different language than they have been using. Exact property
+    name for semantic-trigger descriptions is UNVERIFIED — see footer.
+  intent:
+    triggerQueries:
+      - "change language"
+      - "change my language"
+      - "switch language"
+      - "switch to Polish"
+      - "switch to English"
+      - "speak English"
+      - "speak Polish"
+      - "in English please"
+      - "zmień język"
+      - "przełącz na polski"
+      - "przełącz na angielski"
+      - "mów po polsku"
+      - "po polsku proszę"
+  actions:
+    # Step 1: look up the existing row (there should almost always be
+    # one, since the ask-once topic runs at the start of every
+    # conversation -- but this topic must not assume that: it can
+    # also be reached by a user who invokes it before ever going
+    # through that flow).
+    - kind: InvokeConnectorAction
+      id: getExistingRow
+      connectionReference: kb_SharedSharePointOnline
+      operationId: GetItems
+      apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+      inputs:
+        dataset: "https://<tenant>.sharepoint.com/sites/kb-org"   # see language-preference.topic.yaml for why this is a fixed, not per-scope, site
+        table: UserLanguagePreferences
+        filter: "UserPrincipalName eq '@{System.User.PrincipalName}'"
+      output: Topic.ExistingPreferenceResult
+
+    # Step 2: figure out the target language. If the trigger phrase
+    # itself named one ("switch to Polish"), entity extraction on the
+    # intent should already bind it -- Global.RequestedLanguageEntity
+    # below is that binding. If the topic was reached via the
+    # semantic description instead ("could we do this in Polish?"
+    # still names one; "let's change language" does not), fall back
+    # to asking explicitly with the same bilingual quick-reply
+    # question the ask-once topic uses.
+    - kind: ConditionGroup
+      id: determineTargetLanguage
+      conditions:
+        - id: languageNamedInUtterance
+          condition: "=Not(IsBlank(Global.RequestedLanguageEntity))"
+          actions:
+            - kind: SetVariable
+              id: useNamedLanguage
+              variable: Topic.NewLanguage
+              value: "=Global.RequestedLanguageEntity"
+      elseActions:
+        - kind: SendActivity
+          id: askBilingual
+          activity: |-
+            Which language would you like from now on? / W jakim języku chcesz teraz rozmawiać?
+        - kind: Question
+          id: captureChoice
+          variable: Topic.LanguageChoiceLabel
+          alwaysPrompt: true
+          entity:
+            kind: ClosedListEntity
+            items:
+              - id: en
+                displayName: English
+              - id: pl
+                displayName: Polski
+        - kind: SetVariable
+          id: useAskedLanguage
+          variable: Topic.NewLanguage
+          value: "=Topic.LanguageChoiceLabel"
+
+    - kind: SetVariable
+      id: applyNewPreference
+      variable: Global.PreferredLanguage
+      value: "=Topic.NewLanguage"
+
+    # Step 3: write it back -- Update if a row already existed,
+    # Create if this is the edge case of someone invoking "change
+    # language" before ever going through the ask-once topic.
+    - kind: ConditionGroup
+      id: createOrUpdate
+      conditions:
+        - id: rowExists
+          condition: "=CountRows(Topic.ExistingPreferenceResult.value) > 0"
+          actions:
+            - kind: InvokeConnectorAction
+              id: updatePreference
+              connectionReference: kb_SharedSharePointOnline
+              operationId: PatchItem
+              apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+              inputs:
+                dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+                table: UserLanguagePreferences
+                id: "=First(Topic.ExistingPreferenceResult.value).ID"
+                item:
+                  PreferredLanguage: "=Global.PreferredLanguage"
+                  LastConfirmedDate: "=Now()"
+                  Source: ChangedByUser
+      elseActions:
+        - kind: InvokeConnectorAction
+          id: createPreference
+          connectionReference: kb_SharedSharePointOnline
+          operationId: PostItem_V2
+          apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+          inputs:
+            dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+            table: UserLanguagePreferences
+            item:
+              UserUpn: "=System.User.PrincipalName"
+              PreferredLanguage: "=Global.PreferredLanguage"
+              SetDate: "=Now()"
+              LastConfirmedDate: "=Now()"
+              Source: ChangedByUser
+
+    # Step 4: confirm in the NEW language -- the user-visible proof
+    # the switch actually took, immediately, not next turn.
+    - kind: ConditionGroup
+      id: confirmInNewLanguage
+      conditions:
+        - id: isPolish
+          condition: '=Global.PreferredLanguage = "pl"'
+          actions:
+            - kind: SendActivity
+              id: confirmPl
+              activity: "Gotowe — odtąd odpowiadam po polsku."
+      elseActions:
+        - kind: SendActivity
+          id: confirmEn
+          activity: "Done — I'll reply in English from now on."
+
+# ---------------------------------------------------------------------
+# Least-confident pieces (see language-preference.topic.yaml's footer
+# for items 1-3, shared by both files). Specific to this file:
+#
+#   4. Whether a fixed trigger phrase like "switch to Polish" actually
+#      yields an entity binding (Global.RequestedLanguageEntity here)
+#      without a separately, explicitly authored custom entity wired
+#      to the intent -- this file assumes that wiring exists but does
+#      not define it; building that entity in the maker portal is a
+#      prerequisite this file doesn't capture on its own.
+#   5. Whether `description` (used here for semantic/generative-
+#      orchestration trigger matching, supplementing triggerQueries)
+#      is the current real property name and behaves as described --
+#      flagged in the design note's "Open items" too.
+# ---------------------------------------------------------------------

@@ -206,6 +206,17 @@ function Test-KbGovernanceRules {
         $failures += "workflow_lists.retention.delete_after_days ($auditDays) must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days ($contentDays) — see ADR 0003."
     }
 
+    # agent-preference-list-has-fields
+    $langFields = @($Config.agent_preferences.language.fields)
+    if ($langFields.Count -eq 0) {
+        $failures += "agent_preferences.language.fields must not be empty."
+    } else {
+        $dupeLangFields = $langFields | ForEach-Object { $_.key } | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }
+        foreach ($dupe in $dupeLangFields) {
+            $failures += "agent_preferences.language.fields key '$dupe' is listed more than once."
+        }
+    }
+
     return $failures
 }
 
@@ -1401,6 +1412,25 @@ function Get-KbExpectedWorkflowListPermissions {
     return @([PSCustomObject]@{ Role = 'administrator'; PermissionLevel = $adminRole.sharepoint_permission_level })
 }
 
+function Get-KbExpectedLanguagePreferenceListPermissions {
+    <#
+        Expected {Role; PermissionLevel} pairs for UserLanguagePreferences
+        (ia-config.yaml's agent_preferences.language) — hardcoded to the
+        ORG SCOPE's administrator group only, Full Control, same
+        reasoning shape as Get-KbExpectedWorkflowListPermissions but a
+        narrower population: this list is global (one list, sited in
+        the org scope, not per-scope — see the language-preference
+        design note), so even department/team administrators have no
+        legitimate reason to browse another department's users'
+        language choices. Only the org scope's administrator group
+        gets access, never every scope's.
+    #>
+    param([Parameter(Mandatory)]$Config)
+
+    $adminRole = $Config.permission_roles.administrator
+    return @([PSCustomObject]@{ Role = 'administrator'; PermissionLevel = $adminRole.sharepoint_permission_level })
+}
+
 function Get-KbPermissionDiff {
     <#
         Pure diff between a securable object's CURRENT role
@@ -2483,4 +2513,5 @@ Export-ModuleMember -Function `
     Get-KbUnexpectedLibraries, `
     Get-KbAdminMembershipDrift, `
     New-KbListField, `
-    Get-KbExpectedWorkflowListPermissions
+    Get-KbExpectedWorkflowListPermissions, `
+    Get-KbExpectedLanguagePreferenceListPermissions

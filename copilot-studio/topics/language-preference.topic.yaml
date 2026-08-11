@@ -1,0 +1,145 @@
+# HAND-AUTHORED EXCEPTION to this directory's normal rule ("Topics are
+# authored in the Copilot Studio maker portal, not as hand-written
+# files" — topics/README.md). Written because the request for this
+# feature explicitly asked for "the Copilot Studio topic definition,"
+# the same reason CLAUDE.md rule 19 gives for hand-authoring the
+# Power Automate flow JSON under power-platform/solutions/
+# KnowledgeAssistant/src/Workflows/ — and it carries the exact same
+# caveat: built from documented Copilot Studio YAML topic schema
+# (Adaptive Dialog), not exported from a real agent, not run against
+# a real tenant. Do the same reconciliation before trusting it:
+# recreate this one topic for real in the maker portal, open its Code
+# view, diff against this file, correct whatever's wrong here. See
+# topics/README.md's "Language preference" section and
+# docs/requirements/language-preference-design-note.md for the full
+# design this implements.
+#
+# INTERNAL TOPIC — no user-facing trigger phrase. Reached only by
+# redirecting into it from the existing Conversation Start topic
+# (portal-authored, never captured as a file in this repo — see
+# topics/README.md), which needs exactly one new step added after its
+# greeting-card render:
+#
+#   - kind: GotoAction
+#     id: gotoAction_checkLanguagePreference
+#     actionId: language-preference
+#
+# This topic itself decides whether to ask anything at all — see
+# "restore" vs. "ask" below.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRedirect
+  id: main
+  actions:
+    # Step 1: look up whether this user already has a stored
+    # preference (ia-config.yaml's agent_preferences.language,
+    # provisioned by 19-provision-language-preference-store.ps1).
+    - kind: InvokeConnectorAction
+      id: getExistingPreference
+      connectionReference: kb_SharedSharePointOnline   # same connector/connection-reference NAME the KnowledgeAssistant flows use for consistency -- whether this bot's own solution can reuse that exact reference or needs its own is an open item, see footer
+      operationId: GetItems
+      apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+      inputs:
+        dataset: "https://<tenant>.sharepoint.com/sites/kb-org"   # the org scope's site is fixed and known at build time (this topic never targets any other scope) -- substitute the real hostname per environment, see provisioning/environments/<env>.yaml's tenant.hostname
+        table: UserLanguagePreferences
+        filter: "UserPrincipalName eq '@{System.User.PrincipalName}'"   # System.User.PrincipalName: UNVERIFIED system-variable name, see footer
+      output: Topic.ExistingPreferenceResult
+
+    # Step 2: found -> restore silently, never re-ask. This is the
+    # "persists across sessions" requirement -- a returning user in a
+    # brand-new conversation does not see this question again.
+    - kind: ConditionGroup
+      id: branchOnFound
+      conditions:
+        - id: found
+          condition: "=CountRows(Topic.ExistingPreferenceResult.value) > 0"
+          actions:
+            - kind: SetVariable
+              id: restoreExisting
+              variable: Global.PreferredLanguage
+              value: "=First(Topic.ExistingPreferenceResult.value).PreferredLanguage"
+            # Deliberately no SendActivity here -- restoring an
+            # existing choice is not a user-visible event.
+      elseActions:
+        # Step 3: not found -> ask once, in BOTH languages in the
+        # same message, since at this point the agent genuinely does
+        # not yet know which language to address the user in.
+        - kind: SendActivity
+          id: askBilingual
+          activity: |-
+            Which language would you like to use? / W jakim języku wolisz rozmawiać?
+        - kind: Question
+          id: captureChoice
+          variable: Topic.LanguageChoiceLabel
+          alwaysPrompt: true
+          entity:
+            kind: ClosedListEntity   # UNVERIFIED exact entity-kind name, see footer
+            items:
+              - id: en
+                displayName: English
+              - id: pl
+                displayName: Polski
+
+        - kind: SetVariable
+          id: setChosenPreference
+          variable: Global.PreferredLanguage
+          value: "=Topic.LanguageChoiceLabel"
+
+        # Step 4: store it (Create -- this branch only runs when
+        # Step 1 found nothing, so there is never an existing row to
+        # update here).
+        - kind: InvokeConnectorAction
+          id: storePreference
+          connectionReference: kb_SharedSharePointOnline
+          operationId: PostItem_V2
+          apiId: /providers/Microsoft.PowerApps/apis/shared_sharepointonline
+          inputs:
+            dataset: "https://<tenant>.sharepoint.com/sites/kb-org"
+            table: UserLanguagePreferences
+            item:
+              UserUpn: "=System.User.PrincipalName"
+              PreferredLanguage: "=Global.PreferredLanguage"
+              SetDate: "=Now()"
+              LastConfirmedDate: "=Now()"
+              Source: Prompted
+
+        # Step 5: confirm in the language just chosen -- the
+        # user-visible proof the choice was understood.
+        - kind: ConditionGroup
+          id: confirmInChosenLanguage
+          conditions:
+            - id: isPolish
+              condition: '=Global.PreferredLanguage = "pl"'
+              actions:
+                - kind: SendActivity
+                  id: confirmPl
+                  activity: 'Świetnie — odtąd będę odpowiadać po polsku. W każdej chwili możesz to zmienić, mówiąc „zmień język”.'
+          elseActions:
+            - kind: SendActivity
+              id: confirmEn
+              activity: 'Got it — I''ll reply in English from now on. You can change this any time by saying "change language."'
+
+# ---------------------------------------------------------------------
+# Least-confident pieces, in descending order of how much this file
+# leans on them (same posture as kb_EscalationDecision's own footer
+# for the flow JSON — flag it, don't quietly assume it):
+#
+#   1. The overall kind: AdaptiveDialog / OnRedirect / ConditionGroup /
+#      Question / InvokeConnectorAction shape -- moderate confidence,
+#      not verified against a real tenant's Code view.
+#   2. System.User.PrincipalName as the way to read the Teams-SSO UPN
+#      inside a Topic -- same open question already flagged for the
+#      Azure AD connector's accountEnabled field elsewhere in this
+#      repo; may need an explicit Azure AD "Get user" (me) call
+#      instead of a bare system variable.
+#   3. entity: kind: ClosedListEntity's exact shape for an inline
+#      two-item choice, as opposed to referencing a separately
+#      authored Entity.
+#   4. Whether InvokeConnectorAction is really the current action kind
+#      name for calling a standard (non-custom) connector operation
+#      directly from a Topic, and whether connectionReference here
+#      can safely reuse the KnowledgeAssistant solution's
+#      kb_SharedSharePointOnline connection reference or needs its
+#      own, separately-configured one for this agent's own solution.
+# ---------------------------------------------------------------------

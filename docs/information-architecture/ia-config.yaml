@@ -401,6 +401,52 @@ workflow_lists:
     disposition_review: true
 
 # ---------------------------------------------------------------------
+# Agent preferences: agent runtime state, not organizational content —
+# never a knowledge source, never subject to lifecycle_libraries'
+# reachable/not-reachable model at all. See
+# docs/requirements/language-preference-design-note.md for the full
+# design.
+#
+# 'language' is a SINGLE GLOBAL LIST, deliberately NOT per-scope the
+# way workflow_lists is. A language preference is a fact about a
+# PERSON, not about a scope — the same person has exactly one
+# preference regardless of which scope's content they're currently
+# asking about, so a per-scope copy would mean up to 21 independent,
+# driftable copies of the same fact instead of one. Sited in the org
+# scope (naming.site_url_template.org) to reuse its existing
+# administrator group rather than provisioning a new site + group
+# pair for a four-column list.
+# ---------------------------------------------------------------------
+agent_preferences:
+  language:
+    site_scope: org   # provisioned in the 'org' scope's site, not a new one — see the design note
+    internal_name: UserLanguagePreferences
+    display_name: "User Language Preferences"
+    note: "One row per user, keyed by UPN. Read/written by copilot-studio/topics/language-preference.topic.yaml and change-language.topic.yaml via native SharePoint connector actions inside the Topic — deliberately not a 5th hand-authored Power Automate flow, see the design note's 'Why native connector actions' section."
+    fields:
+      - key: user_upn
+        display_name: "User UPN"
+        type: Text
+        required: true
+        note: "Lookup key. Text, not PersonOrGroup, so filtering is a plain string-equality query — see the design note's persistence section for why."
+      - key: preferred_language
+        display_name: "Preferred Language"
+        type: Choice
+        choices: [pl, en]
+        required: true
+      - key: set_date
+        display_name: "Set Date"
+        type: DateTime
+        required: true
+      - key: last_confirmed_date
+        display_name: "Last Confirmed Date"
+        type: DateTime
+      - key: source
+        display_name: "Source"
+        type: Choice
+        choices: [Prompted, ChangedByUser]
+
+# ---------------------------------------------------------------------
 # Workflow policy: the SLA/escalation values the approval flow reads.
 # Confirmed 2026-08-07 (see docs/requirements/file-submission-workflow-
 # design.md's "Decisions confirmed" section) except
@@ -540,3 +586,5 @@ governance_rules:
     statement: "workflow_policy's reminder thresholds must be strictly less than their corresponding SLA (admin_sla_reminder_at_days < admin_sla_days; submitter_sla_reminder_at_days < submitter_correction_sla_days) — a reminder that fires at or after the deadline it's supposed to warn about is a configuration error, not a valid edge case."
   - id: audit-retention-outlives-content-retention
     statement: "workflow_lists.retention.delete_after_days must be strictly greater than lifecycle_libraries.archive.retention.delete_after_days — an accountability record for a decision must outlive the content that decision was about, or the audit trail can't do its job. See ADR 0003."
+  - id: agent-preference-list-has-fields
+    statement: "agent_preferences.language must declare at least one field, and every field key must be unique — same non-empty/non-duplicate discipline as workflow-lists-have-fields, applied to this list too."
