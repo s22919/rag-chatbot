@@ -1,0 +1,76 @@
+# HAND-AUTHORED EXCEPTION — see language-preference.topic.yaml's
+# header for why (same reasoning, same caveats, same reconciliation
+# requirement before trusting this against a real tenant). Backs
+# FR-9 (docs/requirements/traceability-matrix.md) and is the topic
+# language-preference.topic.yaml's own header describes redirecting
+# out of.
+#
+# SYSTEM TOPIC — fires automatically once at the start of every new
+# conversation, no trigger phrase. Two responsibilities, in order:
+#   1. Send the fixed greeting (the Adaptive Card, below).
+#   2. Redirect into `language-preference` (language-preference.topic.yaml)
+#      unconditionally — that topic decides for itself whether to
+#      actually ask anything (restore silently if a preference is
+#      already stored, ask once if not). This topic does not branch
+#      on language preference itself, and can't yet: on a first-ever
+#      conversation there is nothing stored to branch on at this
+#      point, since restoring/asking is exactly what step 2 exists
+#      to do.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnConversationStart   # UNVERIFIED exact trigger-kind name, see footer
+  id: main
+  actions:
+    # Step 1: the greeting. Short by design — see
+    # adaptive-cards/README.md and the two card files themselves:
+    # one title line, one sentence explaining what the agent is for,
+    # four buttons covering ask a question / submit a document /
+    # check submission status / help. Button `data.trigger` values
+    # are the SAME strings as each target topic's trigger phrase
+    # (topics/README.md), so typing "kb-ask-question" does exactly
+    # what clicking the button does — not a separate code path.
+    - kind: SendActivity
+      id: sendGreetingCard
+      activity:
+        attachments:
+          - contentType: application/vnd.microsoft.card.adaptive
+            content: "@{Topic.GreetingCard}"
+      # Topic.GreetingCard: illustrative placeholder for "the
+      # authored card attachment for this step," not a confirmed
+      # Power Fx/schema element — see footer. Which of
+      # ../../adaptive-cards/greeting-card.en.json /
+      # greeting-card.pl.json actually gets sent is resolved by
+      # Copilot Studio's own per-language authoring/attachment
+      # surface (the same mechanism agent-config.yaml's
+      # languages.note already documents for every other static
+      # Topic string, and the same pairing agent-config.yaml's
+      # conversation_start.greeting_card/greeting_card_pl already
+      # declares) — NOT a branch in this topic's own control flow.
+      # Both files are delivered as their own JSON assets, not
+      # inlined here, so there is exactly one copy of each card's
+      # content to keep in sync, not two.
+
+    # Step 2: hand off to language-preference.topic.yaml.
+    - kind: GotoAction
+      id: gotoAction_checkLanguagePreference
+      actionId: language-preference
+
+# ---------------------------------------------------------------------
+# Least-confident pieces (same posture as the other two hand-authored
+# topics' footers — flag it, don't quietly assume it):
+#
+#   1. OnConversationStart as the exact trigger-kind name for "runs
+#      once at the start of a new conversation, no trigger phrase."
+#   2. The SendActivity/attachments shape for attaching an Adaptive
+#      Card, and specifically Topic.GreetingCard as a stand-in for
+#      however the real canvas actually references an authored card
+#      asset — most likely the maker portal attaches a card by
+#      picking it in the canvas UI rather than writing an expression
+#      by hand at all, which would sidestep this uncertainty
+#      entirely; confirm which is true before trusting this file.
+#   3. Whether GotoAction / actionId is really how a redirect into
+#      another topic (language-preference) is expressed here — same
+#      open question already flagged in language-preference.topic.yaml's
+#      own header for the reverse direction.
+# ---------------------------------------------------------------------

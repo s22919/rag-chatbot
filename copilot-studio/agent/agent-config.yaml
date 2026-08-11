@@ -121,8 +121,11 @@ actions:
       path using it, not a separate action.
 
 conversation_start:
+  topic: ../topics/conversation-start.topic.yaml
   greeting_card: ../../adaptive-cards/greeting-card.en.json
   greeting_card_pl: ../../adaptive-cards/greeting-card.pl.json
   note: >
     Button values are trigger phrases that also work when typed —
-    see adaptive-cards/README.md.
+    see adaptive-cards/README.md. The topic sends the greeting card
+    then unconditionally redirects into the language-preference topic
+    — see ../topics/README.md's "Hand-authored topics" section.

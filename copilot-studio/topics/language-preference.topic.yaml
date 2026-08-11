@@ -15,14 +15,8 @@
 # design this implements.
 #
 # INTERNAL TOPIC — no user-facing trigger phrase. Reached only by
-# redirecting into it from the existing Conversation Start topic
-# (portal-authored, never captured as a file in this repo — see
-# topics/README.md), which needs exactly one new step added after its
-# greeting-card render:
-#
-#   - kind: GotoAction
-#     id: gotoAction_checkLanguagePreference
-#     actionId: language-preference
+# redirecting into it from conversation-start.topic.yaml's second
+# step, after that topic's greeting card render — see that file.
 #
 # This topic itself decides whether to ask anything at all — see
 # "restore" vs. "ask" below.

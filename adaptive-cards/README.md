@@ -12,8 +12,8 @@ Adaptive Card 1.5 JSON for bot-authored UI, per FR-9 (fixed conversation-start g
 
 | File | Purpose |
 |---|---|
-| `greeting-card.en.json` | Conversation-start greeting, English |
-| `greeting-card.pl.json` | Conversation-start greeting, Polish |
+| `greeting-card.en.json` | Conversation-start greeting, English. Sent by `copilot-studio/topics/conversation-start.topic.yaml` |
+| `greeting-card.pl.json` | Conversation-start greeting, Polish. Sent by the same topic — which language variant is used is resolved by Copilot Studio's own per-language authoring, not a branch in the topic's control flow |
 | `approval-decision-card.template.json` | The admin approval-decision card — see below. This one is a **template** (Adaptive Card Templating `${...}` bindings), not a static card, and is English-only (an internal admin tool, not end-user-facing — breaks the EN/PL pairing convention above deliberately) |
 | `approval-decision-samples/*.json` | Sample data payloads to expand the template against — see `tests/ApprovalDecisionCard.Tests.ps1` and `approval-decision-test-harness.html` |
 | `approval-decision-test-harness.html` | Self-contained page that expands the template against a chosen sample and renders it live, using the official AdaptiveCards + AdaptiveCards.Templating SDKs |

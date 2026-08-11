@@ -42,7 +42,7 @@ CLAUDE.md rule 19 already flags hand-authoring this solution's four flows as **"
 
 ## Ask-once flow
 
-`copilot-studio/topics/language-preference.topic.yaml`, redirected into from the existing Conversation Start topic (see that file's header comment for the one-line addition needed there — not re-authored here in full, since it was never captured as a hand-written file to begin with; see `copilot-studio/topics/README.md`).
+`copilot-studio/topics/language-preference.topic.yaml`, redirected into from `copilot-studio/topics/conversation-start.topic.yaml`'s second step, unconditionally, right after that topic sends the greeting card.
 
 1. `GetItems` on `UserLanguagePreferences` filtered `UserPrincipalName eq <current user>`.
 2. Found → `SetVariable Global.PreferredLanguage` from the stored value, end. This is the "persists across sessions" requirement: a returning user in a brand-new conversation never sees the question again.
