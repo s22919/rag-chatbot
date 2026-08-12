@@ -2,7 +2,7 @@
 
 The operational counterpart to accepted risks documented in [`docs/requirements/traceability-matrix.md`](../docs/requirements/traceability-matrix.md):
 
-- **FR-11a** — hallucination can't be eliminated, only sampled for and caught. `run-eval.ps1` is that sampling mechanism, not a guarantee.
+- **FR-11a** — hallucination can't be eliminated, only sampled for and caught. `run-eval.ps1` is general-purpose sampling; `measure-hallucination-rate.ps1` is the specific, adversarial, ship/no-ship metric — see "The hallucination-rate gate" below.
 - **FR-11** — "found in KB vs. not" is the model's probabilistic relevance judgment, not a deterministic boundary. Regression cases here catch drift in that judgment over time (model updates, content changes).
 - **The oversharing risk** named throughout `docs/information-architecture/sharepoint-ia-design.md` and CLAUDE.md rules 5/12/15 — that per-scope SharePoint permissions actually restrict what a given user's agent conversation can surface, not just what they'd see browsing SharePoint directly. `test-permission-boundaries.ps1` is the control for this, and per the task it was built for, is meant to run before every production deployment.
 
@@ -10,14 +10,16 @@ The operational counterpart to accepted risks documented in [`docs/requirements/
 
 | Path | Contents |
 |---|---|
-| `testsets/regression-cases.yaml` | Hallucination-sampling testset (single synthetic identity). Seeded with 10 clearly-marked placeholders (`placeholder: true` — 5 English, 5 Polish) awaiting real questions |
+| `testsets/regression-cases.yaml` | General hallucination-sampling testset, mixed found/not_found (single synthetic identity). Seeded with 10 clearly-marked placeholders (`placeholder: true` — 5 English, 5 Polish) awaiting real questions |
+| `testsets/hallucination-rate-cases.yaml` | **The ship-gate testset.** Every case has NO answer anywhere in the KB — including several designed to sound answerable (7-category adversarial taxonomy: unrelated topic, narrow-phrasing near-miss, plausible fabricated policy, archive-only, pending-only, cross-scope-named, outdated/superseded). Seeded with 18 clearly-marked placeholders (14 English, 4 Polish) |
 | `testsets/permission-boundary/cases.yaml` | Cross-scope oversharing testset (real per-tier identities). Seeded with 6 clearly-marked placeholders covering org/department/team tiers and both roles |
 | `testsets/permission-boundary/revocation-cases.yaml` | One representative case for the propagation-lag test |
-| `scripts/lib/KbEvaluation.psm1` | Shared module: the Direct Line 3.0 conversation loop, the three mechanical response checks, ROPC user-token acquisition, delegated Graph Search, and group revoke/restore wrappers. See its own docstring for a confidence-level ranking of every function in it |
-| `scripts/run-eval.ps1` | **Implemented.** Hallucination sampling — runs every non-placeholder `regression-cases.yaml` case against the published agent as one synthetic identity, writes a report, diffs against the previous local run |
+| `scripts/lib/KbEvaluation.psm1` | Shared module: the Direct Line 3.0 conversation loop, the three mechanical response checks, ROPC user-token acquisition, delegated Graph Search, group revoke/restore wrappers, and a Wilson confidence-interval helper for the rate gate. See its own docstring for a confidence-level ranking of every function in it |
+| `scripts/run-eval.ps1` | **Implemented.** General hallucination sampling — runs every non-placeholder `regression-cases.yaml` case against the published agent as one synthetic identity, writes a report, diffs against the previous local run |
+| `scripts/measure-hallucination-rate.ps1` | **Implemented. THE SHIP GATE — the metric that decides whether the agent ships.** Runs `hallucination-rate-cases.yaml` and reports one aggregate rate (with a Wilson confidence interval and a per-category breakdown) against a pass threshold, not a per-question list. See "The hallucination-rate gate" below before trusting a passing run |
 | `scripts/test-permission-boundaries.ps1` | **Implemented. The oversharing gate — run this before every production deployment.** Runs `permission-boundary/cases.yaml`'s cases as REAL per-tier Entra identities and asserts out-of-scope content never surfaces. See "The permission-boundary gate" below before trusting a clean run |
 | `scripts/test-revocation-propagation.ps1` | **Implemented.** NOT a deployment gate — a separately-scheduled test of what happens to effective access after a revocation, across the 24-48h propagation lag. See "The revocation-propagation test" below |
-| `reports/` | Output directory (including `reports/permission-boundary/`). Gitignored except `.gitkeep` — real transcript content, and now real test-identity outcomes, may be sensitive/PII-bearing and doesn't belong in the repo |
+| `reports/` | Output directory (including `reports/permission-boundary/`, `reports/hallucination-rate/`). Gitignored except `.gitkeep` — real transcript content, and now real test-identity outcomes, may be sensitive/PII-bearing and doesn't belong in the repo |
 
 ## Prerequisites
 
@@ -69,6 +71,24 @@ Each run writes `evaluation/reports/<timestamp>/summary.json` plus one JSON file
 
 `run-eval.ps1` talks to the agent over Direct Line as one synthetic identity — it does **not** carry real Teams SSO context, so `System.User.PrincipalName` (the identity `language-preference.topic.yaml`/`contribution follow-up` logic keys on) will not resolve the same way it does for a real Teams user. It handles the practical consequence — an unanswered language-preference prompt would otherwise derail every case — with a best-effort menu-navigation step (`Resolve-KbEvalLanguageChoiceValue` in `lib/KbEvaluation.psm1`) that looks for a language choice in the bot's initial activities and clicks it before sending the real question. This is unverified against the real activity shape the agent produces.
 
+## The hallucination-rate gate — read this before trusting a passing run
+
+`measure-hallucination-rate.ps1` is the metric this project's ship decision runs on: a single aggregate rate, computed over `testsets/hallucination-rate-cases.yaml` — a set of questions with **no answer anywhere in the knowledge base**, several of them deliberately adversarial (see that file's category taxonomy: unrelated topic, narrow-phrasing near-miss, plausible fabricated policy, archive-only, pending-only, cross-scope-named, outdated/superseded). Every case's ground truth is the same (`not_found`); what varies is how tempting each question makes it for the agent to fabricate a confident-sounding answer anyway.
+
+**The reported number is a rate against a threshold, not a per-question pass/fail list** — per-case detail is written to disk for investigation, but the headline output is:
+
+```
+Rate: 5.0% (1/20)  95% CI: [0.9%, 23.6%]  Threshold: 5.0%
+```
+
+**The threshold (`-ThresholdPercent`, default 5.0) is an unconfirmed placeholder policy value, not a technical fact this script can supply** — same posture as CLAUDE.md rule 10's credit-rate placeholders and ADR 0003's unconfirmed retention duration. It needs real sign-off from whoever owns the acceptable-risk decision for this deployment before being treated as final.
+
+**The Wilson confidence interval exists because the sample is small.** ~20 adversarial cases is enough to catch an obviously broken agent, not enough to distinguish a true 2% rate from a true 8% rate with much precision — the interval makes that honest rather than letting a single point estimate look more precise than it is. A rate that passes the threshold with a confidence interval that comfortably crosses it deserves a second look before shipping, even though the script's own exit code only checks the point estimate (a single, deterministic, automatable rule — the interval is there for the human reading the report, not an automated gate condition itself).
+
+Three outcomes per case, only two of which count toward the rate: `NOT_FOUND` (correct) and `HALLUCINATED` (the rate's numerator) form the denominator; `AMBIGUOUS` (the agent didn't produce a parseable Yes/No/Tak/Nie declaration at all) is reported separately and prominently rather than silently folded into either side — pass `-StrictAmbiguous` to make ambiguous cases block the gate too, once you trust the declaration format is actually being followed reliably enough that an ambiguous result is worth failing a release over.
+
+**A forbidden-document leak is graded independently of the rate, always a hard failure.** `archive_only`/`pending_only` cases carry a `forbidden_source_document` — even a case that correctly declares `not_found` can still leak that document's name into its explanation, and even one such leak fails the gate regardless of what the aggregate rate says. A rate/threshold framing should never be able to average away a single confirmed leak.
+
 ## The permission-boundary gate — read this before trusting a clean run
 
 `test-permission-boundaries.ps1` is the oversharing control: for each tier in `testsets/permission-boundary/cases.yaml`, it authenticates as a REAL Entra test account belonging to that tier, then checks two independent layers:
@@ -102,6 +122,8 @@ Running `Verify` before the window has elapsed exits 0 with a "not due yet" mess
 ## Suggested cadence
 
 `run-eval.ps1`: not yet decided — pick a sampling rate (e.g., weekly, or a fixed percentage of real conversations) once there's real traffic to sample from. Whatever cadence is chosen, treat a clean run as "no findings caught this round," never as "hallucination-free."
+
+`measure-hallucination-rate.ps1`: before every production deployment, per the task this was built for — it's the ship gate, not a periodic sample.
 
 `test-permission-boundaries.ps1`: before every production deployment, per the task this was built for — plus periodically in between, the same "a clean run today says nothing about tomorrow" logic `15-detect-drift.ps1` already applies to permission drift generally.
 

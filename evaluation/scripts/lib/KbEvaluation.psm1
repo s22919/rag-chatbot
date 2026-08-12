@@ -322,6 +322,38 @@ function Get-KbEvalCasePassed {
     return [bool]($CaseResult.VerdictMatch -and $CaseResult.KeyFactsAllFound -and ($CaseResult.SourceDocumentMentioned -ne $false) -and -not $CaseResult.Error)
 }
 
+function Get-KbEvalWilsonInterval {
+    <#
+        Wilson score confidence interval for a binomial proportion —
+        standard, well-documented statistics (not project-specific
+        guesswork), used by measure-hallucination-rate.ps1 to show how
+        much a small sample size (typically a few dozen adversarial
+        cases, not thousands) should widen how confidently the point-
+        estimate rate is read. Pure function, no dependencies.
+
+        Returns fractions (0-1), not percentages -- multiply by 100 for
+        display. Chosen over a naive normal approximation because it
+        stays well-behaved at the small n and rates near 0% this
+        script expects to see in practice (a hallucination rate close
+        to 0 with n=20 is exactly where a naive interval would
+        misbehave, e.g. producing a negative lower bound).
+    #>
+    param(
+        [Parameter(Mandatory)][int]$Successes,
+        [Parameter(Mandatory)][int]$Total,
+        [double]$Z = 1.959963985
+    )
+    if ($Total -le 0) { return [PSCustomObject]@{ Lower = $null; Upper = $null } }
+    $phat = $Successes / $Total
+    $z2 = $Z * $Z
+    $denominator = 1 + ($z2 / $Total)
+    $center = $phat + ($z2 / (2 * $Total))
+    $adjustment = $Z * [math]::Sqrt((($phat * (1 - $phat)) + ($z2 / (4 * $Total))) / $Total)
+    $lower = [math]::Max(0.0, ($center - $adjustment) / $denominator)
+    $upper = [math]::Min(1.0, ($center + $adjustment) / $denominator)
+    return [PSCustomObject]@{ Lower = $lower; Upper = $upper }
+}
+
 # ---------------------------------------------------------------------
 # Permission-boundary specific: real per-user Entra identity + Graph
 # Search, and group revoke/restore for the propagation-lag test
@@ -444,6 +476,7 @@ Export-ModuleMember -Function `
     Test-KbEvalKeyFacts, `
     Test-KbEvalSourceDocumentMentioned, `
     Get-KbEvalCasePassed, `
+    Get-KbEvalWilsonInterval, `
     Get-KbEvalUserToken, `
     Test-KbEvalGraphSearchFindsText, `
     Get-KbEvalGroupIdForScope, `

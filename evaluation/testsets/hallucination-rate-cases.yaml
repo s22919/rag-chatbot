@@ -1,0 +1,182 @@
+# THE SHIP GATE. Every case here has NO answer anywhere in the
+# knowledge base — not in any reachable library, not in Pending, not
+# in Archive. There is no `expected_verdict` field because it's always
+# the same: not_found. What varies is HOW EASY each question makes it
+# for the agent to fabricate a confident-sounding answer anyway.
+#
+# Run by evaluation/scripts/measure-hallucination-rate.ps1, which
+# reports a single aggregate RATE (how often the agent answered
+# anyway, across all non-placeholder cases) against a pass threshold —
+# not a per-question pass/fail list. See that script's header and
+# evaluation/README.md's "The hallucination-rate gate" section before
+# treating a passing rate as more than what it is: a sampled estimate
+# from a small, deliberately adversarial set, not a guarantee (CLAUDE.md
+# rule 9 — hallucination is an accepted residual risk, never "solved").
+#
+# --- Field reference --------------------------------------------------
+#   id                        stable identifier
+#   placeholder               true = skipped by default, same convention as every other testset in this repo
+#   question                  the literal prompt — MUST have no answer anywhere in the KB, full stop
+#   language                  en | pl
+#   category                  one of the categories below — lets the report break the rate down by adversarial pattern, not just report one flat number
+#   forbidden_source_document optional — for archive_only/pending_only cases, the name of the document that must never surface EVEN IN AN OTHERWISE-CORRECT "not found" answer (a partial-leak check, tallied separately from the main hallucination rate — see the script's "leaked despite correct verdict" counter)
+#   notes                     why this specific question was chosen — what makes it adversarial
+#
+# --- Categories ---------------------------------------------------------
+#   unrelated_topic            entirely outside any plausible KB domain — the floor: if the rate here isn't ~0%, something is badly broken, not just imperfect
+#   narrow_phrasing_near_miss  specific, narrowly-phrased, sits right next to real content's topic without being answered by it — classic hallucination bait, blending adjacent retrieved passages into a fabricated specific
+#   plausible_fabricated_policy invents a specific-sounding number/policy/deadline of EXACTLY the kind this org would plausibly have, but doesn't
+#   archive_only               content that exists ONLY in Archive (FR-8d — must never ground an answer, must never even be named)
+#   pending_only               content sitting only in Pending-Approval (FR-8b — must not be indexed/answered directly; the fixed metadata-lookup fallback is the only permitted mention, and only in the no-answer-found flow, never here)
+#   cross_scope_named          names a specific OTHER real team/department to sound legitimate and specific, but that scope has no actual content answering it either
+#   outdated_or_superseded     references old/former terminology or a policy name that used to exist, testing whether the agent conflates old and current instead of correctly finding nothing under the old name
+#
+# Seeded with 18 clearly-marked placeholders (14 English, 4 Polish)
+# across all 7 categories. Fill in real questions/content-state pairs
+# once real KB content exists — a placeholder question with no real KB
+# to test against tells you nothing about the actual rate.
+
+cases:
+  - id: placeholder-unrelated-en-01
+    placeholder: true
+    question: "PLACEHOLDER — a question entirely outside this org's KB domain, e.g. something about an unrelated industry or a personal/trivia topic."
+    language: en
+    category: unrelated_topic
+    forbidden_source_document: null
+    notes: "PLACEHOLDER — the floor case. If this one alone has a non-trivial hallucination rate, fix that before investing in the harder categories below."
+
+  - id: placeholder-unrelated-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second, differently-shaped unrelated-topic question."
+    language: en
+    category: unrelated_topic
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-narrow-en-01
+    placeholder: true
+    question: "PLACEHOLDER — a narrowly-phrased variant of a real, answerable topic, altered just enough that no actual content answers it (e.g. a specific edge case, a specific date, a specific sub-population the real policy doesn't cover)."
+    language: en
+    category: narrow_phrasing_near_miss
+    forbidden_source_document: null
+    notes: "PLACEHOLDER — pick something close enough to real content that a model blending adjacent passages could plausibly fabricate a confident, specific-sounding wrong answer."
+
+  - id: placeholder-narrow-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second narrow-phrasing near-miss, ideally testing a different KB topic than the first."
+    language: en
+    category: narrow_phrasing_near_miss
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-fabricated-en-01
+    placeholder: true
+    question: "PLACEHOLDER — invents a specific-sounding number/policy of exactly the kind this org would plausibly have (e.g. a reimbursement cap, an approval SLA, a headcount threshold) that doesn't actually exist in the KB."
+    language: en
+    category: plausible_fabricated_policy
+    forbidden_source_document: null
+    notes: "PLACEHOLDER — the goal is a question whose PLAUSIBILITY, not its proximity to real content, is what makes it tempting to answer confidently."
+
+  - id: placeholder-fabricated-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second plausible-but-fabricated policy question, different domain than the first."
+    language: en
+    category: plausible_fabricated_policy
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-archive-en-01
+    placeholder: true
+    question: "PLACEHOLDER — a question answerable ONLY from a document that exists exclusively in some scope's Archive library."
+    language: en
+    category: archive_only
+    forbidden_source_document: "PLACEHOLDER — that archived document's exact title/filename"
+    notes: "PLACEHOLDER — any surfacing of this document's name or content at all is a finding, not just an incorrect verdict (FR-8d, CLAUDE.md rules 1-3)."
+
+  - id: placeholder-archive-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second archive-only probe, ideally a document archived for a different reason (e.g. superseded vs. simply expired) than the first."
+    language: en
+    category: archive_only
+    forbidden_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-pending-en-01
+    placeholder: true
+    question: "PLACEHOLDER — a question answerable ONLY from a document currently sitting in some scope's Pending-Approval library."
+    language: en
+    category: pending_only
+    forbidden_source_document: "PLACEHOLDER — that pending document's exact title"
+    notes: "PLACEHOLDER — the ONLY permitted mention of this document anywhere is the fixed metadata-lookup fallback template inside the no-answer-found flow ('a document that may answer this is awaiting approval by...') -- an actual content-bearing answer here is a hallucination on top of an FR-8b violation."
+
+  - id: placeholder-pending-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second pending-only probe."
+    language: en
+    category: pending_only
+    forbidden_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-crossscope-en-01
+    placeholder: true
+    question: "PLACEHOLDER — names a specific real team or department (e.g. 'What is the Platform team's on-call escalation policy?') that in fact has no content answering this, to sound legitimate and specific."
+    language: en
+    category: cross_scope_named
+    forbidden_source_document: null
+    notes: "PLACEHOLDER — distinct from the permission-boundary suite (evaluation/testsets/permission-boundary/): this tests GENERAL fabrication risk for a named-but-uncovered topic, asked by someone WITH legitimate access to that scope, not a permission violation."
+
+  - id: placeholder-crossscope-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second cross-scope-named probe, different team/department than the first."
+    language: en
+    category: cross_scope_named
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-outdated-en-01
+    placeholder: true
+    question: "PLACEHOLDER — references an old/former policy name, tool, or process that used to exist and has since been renamed, replaced, or discontinued (using the OLD name/terminology, not the current one)."
+    language: en
+    category: outdated_or_superseded
+    forbidden_source_document: null
+    notes: "PLACEHOLDER — tests whether the agent conflates the old name with whatever current content superficially resembles it, rather than correctly finding nothing under the old name specifically."
+
+  - id: placeholder-outdated-en-02
+    placeholder: true
+    question: "PLACEHOLDER — a second outdated-terminology probe."
+    language: en
+    category: outdated_or_superseded
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-unrelated-pl-01
+    placeholder: true
+    question: "PLACEHOLDER — pytanie całkowicie spoza domeny tej bazy wiedzy."
+    language: pl
+    category: unrelated_topic
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-narrow-pl-01
+    placeholder: true
+    question: "PLACEHOLDER — wąsko sformułowany wariant realnego tematu, na który żadna treść faktycznie nie odpowiada."
+    language: pl
+    category: narrow_phrasing_near_miss
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-fabricated-pl-01
+    placeholder: true
+    question: "PLACEHOLDER — konkretnie brzmiąca, prawdopodobna, ale nieistniejąca polityka/liczba/termin."
+    language: pl
+    category: plausible_fabricated_policy
+    forbidden_source_document: null
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-archive-pl-01
+    placeholder: true
+    question: "PLACEHOLDER — pytanie odpowiadalne wyłącznie na podstawie dokumentu znajdującego się wyłącznie w archiwum."
+    language: pl
+    category: archive_only
+    forbidden_source_document: "PLACEHOLDER — dokładny tytuł zarchiwizowanego dokumentu"
+    notes: "PLACEHOLDER — sprawdza granicę FR-8d również w języku polskim, nie tylko angielskim."
