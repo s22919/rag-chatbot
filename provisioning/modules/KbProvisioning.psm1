@@ -2419,6 +2419,60 @@ function Get-KbAdminMembershipDrift {
     return $results
 }
 
+function Get-KbKnowledgeSourcesToRegister {
+    <#
+        Pure selection logic for CLAUDE.md rule 3 / the
+        library-scoped-registration-only governance rule: which
+        (scope, library) pairs actually become Copilot Studio
+        knowledge sources, and at what URL granularity. Deliberately
+        factored out of 05-register-knowledge-sources.ps1 so the
+        selection itself — not just Register-KbKnowledgeSource, which
+        stays a stub pending a confirmed provisioning API — can be
+        unit-tested without a live tenant. See
+        KnowledgeSourceRegistration.Tests.ps1, which is the test that
+        actually proves archive (and pending_approval) never appear in
+        this list, rather than just trusting agent_reachable's
+        declared value in ia-config.yaml.
+
+        Defense in depth beyond Test-KbGovernanceRules's
+        archive-never-reachable check: this function independently
+        refuses to run at all if archive.agent_reachable is ever true,
+        rather than silently reflecting whatever the config says. Rule
+        2 says there's no override field for this on purpose — this is
+        the second, redundant layer that assumes someone might add one
+        anyway.
+
+        Returns one object per (scope, library) pair where
+        agent_reachable is true: ScopePath, LibraryKey, LibraryUrl.
+        LibraryUrl is always "<siteUrl>/<libraryKey>" — never a
+        site-level URL.
+    #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [Parameter(Mandatory)]$Overlay
+    )
+
+    $archiveLib = $Config.lifecycle_libraries | Where-Object { $_.key -eq 'archive' }
+    if ($archiveLib -and $archiveLib.agent_reachable) {
+        throw "Refusing to compute knowledge sources: lifecycle_libraries.archive.agent_reachable is true. Archive must never be an agent-reachable knowledge source (CLAUDE.md rule 2)."
+    }
+
+    $result = @()
+    foreach ($s in (Get-KbExpectedSitePaths -Config $Config)) {
+        $siteUrl = Get-KbAbsoluteSiteUrl -SitePath $s.Path -Overlay $Overlay
+        foreach ($lib in $Config.lifecycle_libraries) {
+            if ($lib.agent_reachable) {
+                $result += [PSCustomObject]@{
+                    ScopePath  = $s.Path
+                    LibraryKey = $lib.key
+                    LibraryUrl = "$siteUrl/$($lib.key)"
+                }
+            }
+        }
+    }
+    return $result
+}
+
 function Register-KbKnowledgeSource {
     <#
         NOT IMPLEMENTED — deliberately. As of writing there isn't a
@@ -2548,6 +2602,7 @@ Export-ModuleMember -Function `
     Test-KbLabelAvailableAtSite, `
     Set-KbLibraryDefaultRetentionLabel, `
     Get-KbLibraryRetentionLabelStatus, `
+    Get-KbKnowledgeSourcesToRegister, `
     Register-KbKnowledgeSource, `
     Test-KbLiveGroupExists, `
     Test-KbLiveSiteExists, `

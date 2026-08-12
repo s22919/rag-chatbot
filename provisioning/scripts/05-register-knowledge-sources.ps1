@@ -8,12 +8,29 @@
     fr-8b-pending-content-design-note.md, it uses a metadata-lookup
     Action instead of being a knowledge source at all).
 
+    The actual selection logic (which library URLs qualify) lives in
+    Get-KbKnowledgeSourcesToRegister, not inline here, specifically so
+    it can be unit-tested independently of a live tenant or a working
+    Register-KbKnowledgeSource — see provisioning/tests/
+    KnowledgeSourceRegistration.Tests.ps1, which is the test that
+    proves archive libraries never end up in this list rather than
+    just assuming ia-config.yaml's agent_reachable flag is correct.
+
     Requires -Environment to resolve absolute library URLs — see
     provisioning/environments/README.md.
 
     Depends on Register-KbKnowledgeSource (provisioning/modules/
     KbProvisioning.psm1), currently a stub pending confirmation of the
     current Copilot Studio provisioning API surface.
+
+    NOTE: this registers the knowledge SOURCE — which library the
+    agent is allowed to retrieve from at all. It says nothing about
+    which individual user can actually see which item inside that
+    library once registered; that's SharePoint permission trimming,
+    which lags a group membership change by up to 24-48 hours. See
+    docs/information-architecture/sharepoint-ia-design.md's "Known
+    limitation: Entra to SharePoint permission propagation lag"
+    section.
 #>
 
 param(
@@ -34,16 +51,19 @@ if ($failures.Count -gt 0) {
 
 $overlay = Get-KbEnvironmentOverlay -Environment $Environment
 
+$toRegister = Get-KbKnowledgeSourcesToRegister -Config $config -Overlay $overlay
+$allLibraryKeys = @($config.lifecycle_libraries | ForEach-Object { $_.key })
+$reachableKeys = @($config.lifecycle_libraries | Where-Object { $_.agent_reachable } | ForEach-Object { $_.key })
+$skippedKeys = $allLibraryKeys | Where-Object { $reachableKeys -notcontains $_ }
+
+foreach ($entry in $toRegister) {
+    Write-Host "Would register knowledge source: $($entry.LibraryUrl)"
+    # Register-KbKnowledgeSource -LibraryUrl $entry.LibraryUrl -AgentReachable $true
+}
 foreach ($s in (Get-KbExpectedSitePaths -Config $config)) {
     $siteUrl = Get-KbAbsoluteSiteUrl -SitePath $s.Path -Overlay $overlay
-    foreach ($lib in $config.lifecycle_libraries) {
-        $libraryUrl = "$siteUrl/$($lib.key)"
-        if ($lib.agent_reachable) {
-            Write-Host "Would register knowledge source: $libraryUrl"
-            # Register-KbKnowledgeSource -LibraryUrl $libraryUrl -AgentReachable $true
-        } else {
-            Write-Host "Skipping (agent_reachable=false): $libraryUrl"
-        }
+    foreach ($key in $skippedKeys) {
+        Write-Host "Skipping (agent_reachable=false): $siteUrl/$key"
     }
 }
 
