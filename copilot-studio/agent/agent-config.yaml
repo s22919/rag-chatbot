@@ -140,12 +140,16 @@ actions:
     description: >
       Collects a file via the Attachment question type, validates the
       extension/MIME type is text-only immediately, rejects non-text
-      before forwarding, then calls the kb_SubmissionIntakeOrResubmit
-      flow (fresh submission — leave submissionId blank) with the
-      file content, suggested scope, and submitter UPN. See
+      before forwarding (with a message explaining what IS accepted,
+      not just a refusal), asks the submitter to pick a suggested
+      scope from a constrained picker, captures a title, confirms,
+      then calls the kb_SubmissionIntakeOrResubmit flow (fresh
+      submission — leave submissionId blank) with the file content,
+      suggested scope, and submitter UPN. See
       docs/requirements/traceability-matrix.md (FR-10, FR-6d/e/f) and
       docs/requirements/file-submission-workflow-design.md for the
       full state machine this flow implements.
+    topic: ../topics/submit-document.topic.yaml
     implementation: |
       power-platform/solutions/KnowledgeAssistant/src/Workflows/
       kb_SubmissionIntakeOrResubmit-00000000-aaaa-bbbb-cccc-000000000011.json

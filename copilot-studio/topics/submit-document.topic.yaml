@@ -1,0 +1,399 @@
+# HAND-AUTHORED EXCEPTION — a 5th, alongside conversation-start.topic.yaml,
+# language-preference.topic.yaml, change-language.topic.yaml, and
+# no-answer-found.topic.yaml, for the same reason each of those gives
+# (CLAUDE.md rules 19/21/23): the request explicitly asked for this
+# topic's actual control flow, not just the inventory row that already
+# existed in topics/README.md ("Submit a document"). Same caveats,
+# without softening: UNVERIFIED against a real tenant, built from
+# documented Adaptive Dialog YAML schema, not exported from a real
+# agent. Do the rules-19-style reconciliation (build one for real in
+# the maker portal, open Code view, diff against this file, fix what's
+# wrong) before trusting any of it.
+#
+# SCOPE OF THIS FILE: the FRESH-submission path only ("Submit a
+# document" in topics/README.md's inventory). "Resubmit after
+# correction" is described there as "same Attachment question and
+# validation, calls the same flow with an existing SubmissionId
+# instead of blank" — a near-identical variant, not built here. Not
+# building it in this pass is a real gap, not an oversight to ignore;
+# flagged again in topics/README.md's "Not yet designed here" section.
+#
+# Backs FR-6 (submission) and FR-10 (text-only formats) — see
+# docs/requirements/traceability-matrix.md and
+# docs/requirements/file-submission-workflow-design.md for the full
+# state machine this topic hands off into. Calls
+# kb_SubmissionIntakeOrResubmit (power-platform/solutions/
+# KnowledgeAssistant/), itself unverified against a real tenant — see
+# that solution's README before trusting the end-to-end path.
+#
+# SINGLE LEAST-CONFIDENT PIECE IN THIS FILE (more uncertain than
+# anything else flagged below or in the other four hand-authored
+# topics): how a Topic actually invokes a Power Automate flow that
+# ISN'T a raw connector operation. The other four topics only ever
+# call the SharePoint connector directly via InvokeConnectorAction —
+# none of them call a custom flow like kb_SubmissionIntakeOrResubmit.
+# The maker portal's "Add an action > Flow" experience may not even be
+# representable as a Topic YAML node with a stable, hand-authorable
+# shape at all — it may instead require wiring the flow through
+# agent-config.yaml's `actions` block (file_submission, already listed
+# there) as a Studio-managed Action the Topic calls by name, rather
+# than a raw flow-GUID invocation authored here. `kind:
+# InvokeFlowAction` below is a reasonable placeholder, not a confirmed
+# schema element — confirm the real mechanism in the maker portal
+# before trusting the "handoff" step of this file.
+
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  description: >-
+    The user wants to submit a document, file, or answer to be added
+    to the knowledge base for others to use.
+  intent:
+    triggerQueries:
+      - "kb-submit-document"
+      - "submit a document"
+      - "submit document"
+      - "upload a document"
+      - "upload a file"
+      - "add a document"
+      - "prześlij dokument"
+      - "wyślij dokument"
+      - "prześlij plik"
+      - "dodaj dokument"
+  actions:
+    - kind: SetVariable
+      id: initRejectionCount
+      variable: Topic.RejectionAttempts
+      value: 0
+
+    # --- Step 1: collect the file -----------------------------------
+    # Retry target for both the format-rejection loop below and
+    # (implicitly) the very first ask. Assumes the Attachment question
+    # in the maker portal is configured for a SINGLE file, not
+    # multiple — that toggle isn't expressible in this hand-authored
+    # file; confirm it's off, since kb_SubmissionIntakeOrResubmit's
+    # trigger schema only accepts one fileName/fileContentBase64 pair.
+    - kind: ConditionGroup
+      id: askForFile
+      conditions:
+        - id: askFilePl
+          condition: '=Global.PreferredLanguage = "pl"'
+          actions:
+            - kind: SendActivity
+              id: askFileMsgPl
+              activity: 'Prześlij plik tekstowy (.txt, .md lub .csv), który chcesz dodać do bazy wiedzy.'
+      elseActions:
+        - kind: SendActivity
+          id: askFileMsgEn
+          activity: "Attach the text file (.txt, .md, or .csv) you'd like to add to the knowledge base."
+    - kind: Question
+      id: captureFile
+      variable: Topic.UploadedFile
+      alwaysPrompt: true
+      entity:
+        kind: AttachmentEntity   # UNVERIFIED — see footer item 1
+
+    # --- Step 2: format validation (FR-10) ---------------------------
+    # Extension + reported content-type only, mirroring
+    # agent-config.yaml's file_submission action description exactly
+    # ("validates the extension/MIME type is text-only immediately").
+    # This is NOT the same layer as 14-verify-library-file-types.ps1's
+    # magic-byte sniffing (CLAUDE.md rule 17) — that's a separate,
+    # independent layer covering every OTHER path a file can reach a
+    # library by, not duplicated here. allowed_extensions is
+    # hand-copied from ia-config.yaml's file_type_policy (same
+    # manual-sync posture already flagged for every other
+    # config-value-inlined-into-a-Topic case in this repo — see
+    # no-answer-found.topic.yaml's cooldown/reminder-delay comments).
+    - kind: SetVariable
+      id: extractExtension
+      variable: Topic.FileExtension
+      value: '=Lower(Last(Split(Topic.UploadedFile.name, ".")).Value)'   # UNVERIFIED Power Fx shape — see footer item 2
+
+    - kind: ConditionGroup
+      id: checkFormat
+      conditions:
+        - id: formatRejected
+          condition: '=Not(Topic.FileExtension in ["txt", "md", "csv"])'
+          actions:
+            - kind: SetVariable
+              id: incrementRejectionCount
+              variable: Topic.RejectionAttempts
+              value: '=Topic.RejectionAttempts + 1'
+
+            # Explains what IS accepted, not just that this one was
+            # refused -- the specific ask in this task.
+            - kind: ConditionGroup
+              id: explainRejection
+              conditions:
+                - id: explainRejectionPl
+                  condition: '=Global.PreferredLanguage = "pl"'
+                  actions:
+                    - kind: SendActivity
+                      id: rejectMsgPl
+                      activity: 'Niestety „{Topic.UploadedFile.name}” nie jest jednym z akceptowanych formatów. Przyjmuję wyłącznie zwykłe pliki tekstowe: .txt, .md lub .csv — nie .docx, .pdf, .xlsx ani zeskanowane obrazy. Jeśli to możliwe, zapisz dokument w jednym z tych formatów i prześlij ponownie.'
+              elseActions:
+                - kind: SendActivity
+                  id: rejectMsgEn
+                  activity: "\"{Topic.UploadedFile.name}\" isn't one of the accepted formats. I can only take plain text files: .txt, .md, or .csv — not .docx, .pdf, .xlsx, or scanned images. If you can, save it as one of those formats and send it again."
+
+            - kind: ConditionGroup
+              id: checkRejectionLimit
+              conditions:
+                - id: rejectionLimitReached
+                  condition: '=Topic.RejectionAttempts >= 3'
+                  actions:
+                    - kind: ConditionGroup
+                      id: giveUpMessage
+                      conditions:
+                        - id: giveUpPl
+                          condition: '=Global.PreferredLanguage = "pl"'
+                          actions:
+                            - kind: SendActivity
+                              id: giveUpMsgPl
+                              activity: 'Nie udało się przesłać pliku w akceptowanym formacie po kilku próbach. Możesz spróbować ponownie później, mówiąc „prześlij dokument” — w razie wątpliwości skontaktuj się z administratorem odpowiedniego zespołu.'
+                      elseActions:
+                        - kind: SendActivity
+                          id: giveUpMsgEn
+                          activity: "That didn't work after a few tries. You can try again later by saying \"submit a document\" — or reach out to the relevant team's administrator directly if you're unsure about the format."
+              elseActions:
+                - kind: GotoAction
+                  id: retryAskForFile
+                  actionId: askForFile
+
+    # Everything past this point only runs once checkFormat's
+    # formatRejected branch was NOT taken -- nested here rather than
+    # relying on empty-actions fallthrough (see no-answer-found.topic.
+    # yaml's footer item 2 on why that's a separately-flagged
+    # uncertainty this file avoids leaning on again).
+        - id: formatAccepted
+          condition: '=Topic.FileExtension in ["txt", "md", "csv"]'
+          actions:
+            # --- Step 3: scope suggestion -----------------------------
+            # "A constrained picker (Multiple Choice), not free text
+            # the agent has to validate" -- file-submission-workflow-
+            # design.md's explicit requirement. This list is hand-
+            # copied from ia-config.yaml's scopes block (21 entries at
+            # today's placeholder org data: 1 org + 5 departments + 15
+            # teams) using the same scope-path grammar Get-KbScopePath
+            # produces (provisioning/modules/KbProvisioning.psm1) --
+            # 'org', 'dept-<code>', 'team-<dept_code>-<code>'. A flat
+            # 21-item list is a real UX cost for "users with limited IT
+            # experience" (the same principle that kept the greeting
+            # card short); a two-step department-then-team picker would
+            # read better at this scale but isn't what file-submission-
+            # workflow-design.md specifies, so it isn't invented here --
+            # flagged as a worthwhile future refinement, not built.
+            # Display names have no Polish translation in ia-config.
+            # yaml, so the same English scope names are shown regardless
+            # of Global.PreferredLanguage -- a known, minor gap.
+            - kind: ConditionGroup
+              id: askScope
+              conditions:
+                - id: askScopePl
+                  condition: '=Global.PreferredLanguage = "pl"'
+                  actions:
+                    - kind: SendActivity
+                      id: askScopeMsgPl
+                      activity: 'Dla którego zespołu lub działu jest ten dokument?'
+              elseActions:
+                - kind: SendActivity
+                  id: askScopeMsgEn
+                  activity: "Which team or department is this document for?"
+            - kind: Question
+              id: captureScope
+              variable: Topic.SuggestedScope
+              alwaysPrompt: true
+              entity:
+                kind: ClosedListEntity
+                items:
+                  - id: org
+                    displayName: "Organisation-wide"
+                  - id: dept-fin
+                    displayName: "Finance"
+                  - id: dept-mkt
+                    displayName: "Marketing"
+                  - id: dept-eng
+                    displayName: "Engineering"
+                  - id: dept-hr
+                    displayName: "Human Resources"
+                  - id: dept-ops
+                    displayName: "Operations"
+                  - id: team-fin-ap
+                    displayName: "Accounts Payable (Finance)"
+                  - id: team-fin-fpna
+                    displayName: "FP&A (Finance)"
+                  - id: team-mkt-brand
+                    displayName: "Brand (Marketing)"
+                  - id: team-mkt-demand
+                    displayName: "Demand Generation (Marketing)"
+                  - id: team-eng-plat
+                    displayName: "Platform (Engineering)"
+                  - id: team-eng-appsec
+                    displayName: "AppSec (Engineering)"
+                  - id: team-eng-data
+                    displayName: "Data (Engineering)"
+                  - id: team-eng-qa
+                    displayName: "QA (Engineering)"
+                  - id: team-hr-talent
+                    displayName: "Talent Acquisition (HR)"
+                  - id: team-hr-peopleops
+                    displayName: "People Ops (HR)"
+                  - id: team-ops-facilities
+                    displayName: "Facilities (Operations)"
+                  - id: team-ops-procurement
+                    displayName: "Procurement (Operations)"
+                  - id: team-ops-logistics
+                    displayName: "Logistics (Operations)"
+                  - id: team-ops-support
+                    displayName: "Support (Operations)"
+                  - id: team-mkt-comms
+                    displayName: "Comms (Marketing)"
+
+            # --- Step 4: title -----------------------------------------
+            - kind: ConditionGroup
+              id: askTitle
+              conditions:
+                - id: askTitlePl
+                  condition: '=Global.PreferredLanguage = "pl"'
+                  actions:
+                    - kind: SendActivity
+                      id: askTitleMsgPl
+                      activity: 'Jak nazwać ten dokument (krótki tytuł)?'
+              elseActions:
+                - kind: SendActivity
+                  id: askTitleMsgEn
+                  activity: "What should this document be called (a short title)?"
+            - kind: Question
+              id: captureTitle
+              variable: Topic.SubmissionTitle
+              alwaysPrompt: true
+              entity:
+                kind: StringPrebuiltEntity   # free-text capture -- UNVERIFIED, see footer item 3
+
+            # --- Step 5: confirmation -----------------------------------
+            - kind: ConditionGroup
+              id: askConfirm
+              conditions:
+                - id: askConfirmPl
+                  condition: '=Global.PreferredLanguage = "pl"'
+                  actions:
+                    - kind: SendActivity
+                      id: confirmMsgPl
+                      activity: 'Podsumowanie: „{Topic.SubmissionTitle}” ({Topic.UploadedFile.name}) trafi do: {Topic.SuggestedScope}. Przesłać?'
+                    - kind: Question
+                      id: captureConfirmPl
+                      variable: Topic.ConfirmChoice
+                      alwaysPrompt: true
+                      entity:
+                        kind: ClosedListEntity
+                        items:
+                          - id: "yes"
+                            displayName: "Tak, prześlij"
+                          - id: "no"
+                            displayName: "Nie, anuluj"
+              elseActions:
+                - kind: SendActivity
+                  id: confirmMsgEn
+                  activity: 'Summary: "{Topic.SubmissionTitle}" ({Topic.UploadedFile.name}) will go to: {Topic.SuggestedScope}. Submit it?'
+                - kind: Question
+                  id: captureConfirmEn
+                  variable: Topic.ConfirmChoice
+                  alwaysPrompt: true
+                  entity:
+                    kind: ClosedListEntity
+                    items:
+                      - id: "yes"
+                        displayName: "Yes, submit"
+                      - id: "no"
+                        displayName: "No, cancel"
+
+            - kind: ConditionGroup
+              id: branchOnConfirm
+              conditions:
+                - id: confirmedNo
+                  condition: '=Topic.ConfirmChoice = "no"'
+                  actions:
+                    - kind: ConditionGroup
+                      id: cancelMessage
+                      conditions:
+                        - id: cancelMessagePl
+                          condition: '=Global.PreferredLanguage = "pl"'
+                          actions:
+                            - kind: SendActivity
+                              id: cancelMsgPl
+                              activity: 'Anulowano. Możesz zacząć od nowa w dowolnym momencie, mówiąc „prześlij dokument”.'
+                      elseActions:
+                        - kind: SendActivity
+                          id: cancelMsgEn
+                          activity: 'Cancelled. You can start again any time by saying "submit a document."'
+              elseActions:
+                # --- Step 6: handoff into the approval flow -----------
+                - kind: SetVariable
+                  id: getFileContent
+                  variable: Topic.FileContentBase64
+                  value: '=Topic.UploadedFile.content'   # UNVERIFIED — see footer item 1
+
+                - kind: InvokeFlowAction   # UNVERIFIED node kind — see header
+                  id: callSubmissionFlow
+                  flowId: "00000000-aaaa-bbbb-cccc-000000000011"   # kb_SubmissionIntakeOrResubmit
+                  inputs:
+                    submissionId: ""   # blank = fresh submission, never a resubmission, per this file's scope note above
+                    title: "=Topic.SubmissionTitle"
+                    suggestedScope: "=Topic.SuggestedScope"
+                    fileName: "=Topic.UploadedFile.name"
+                    fileContentBase64: "=Topic.FileContentBase64"
+                    submitterUpn: "=System.User.PrincipalName"
+                  output: Topic.SubmitResult
+
+                - kind: ConditionGroup
+                  id: confirmSubmitted
+                  conditions:
+                    - id: confirmSubmittedPl
+                      condition: '=Global.PreferredLanguage = "pl"'
+                      actions:
+                        - kind: SendActivity
+                          id: submittedMsgPl
+                          activity: 'Otrzymano. Administrator wybranego zespołu/działu sprawdzi zgłoszenie. Numer zgłoszenia: {Topic.SubmitResult.submissionId}. Status możesz sprawdzić w każdej chwili, mówiąc „sprawdź status zgłoszenia”.'
+                  elseActions:
+                    - kind: SendActivity
+                      id: submittedMsgEn
+                      activity: 'Received. An administrator for the selected team/department will review it. Submission ID: {Topic.SubmitResult.submissionId}. You can check its status any time by saying "check submission status".'
+
+# ---------------------------------------------------------------------
+# Least-confident pieces, beyond the flow-invocation mechanism already
+# flagged at the top of this file (shared caveats with the other four
+# hand-authored topics — schema shape, System.User.PrincipalName,
+# ClosedListEntity, Global.PreferredLanguage branching — not repeated
+# here):
+#
+#   1. `kind: AttachmentEntity` and `.content`/`.name` as the shape of
+#      a captured file attachment are both guesses at documented
+#      Copilot Studio behavior, not confirmed. Whether `.content` is
+#      already base64-encoded, is a downloadable `.contentUrl`
+#      requiring a separate fetch step this file doesn't perform, or
+#      is named something else entirely is genuinely unknown — this is
+#      the second-most load-bearing uncertainty in this file after the
+#      flow-invocation kind itself, since kb_SubmissionIntakeOrResubmit
+#      requires fileContentBase64 as a plain string on the wire.
+#   2. `Split(...).Value` / `Last(...)` as the Power Fx idiom for
+#      extracting a file extension — unconfirmed against the actual
+#      Power Fx surface available inside Topic expressions (same
+#      posture as no-answer-found.topic.yaml's AddDays/Now() flag).
+#   3. `kind: StringPrebuiltEntity` for a plain free-text Question
+#      (the title capture) — reasonable guess, not verified; the title
+#      question may need no `entity` key at all, or a different one,
+#      to capture raw text rather than attempt entity extraction.
+#   4. Whether a rejected-format retry via `kind: GotoAction` back to
+#      an earlier action id (askForFile) is valid inside a nested
+#      ConditionGroup the way it's used here, or whether Adaptive
+#      Dialogs require retry loops to be expressed differently (e.g. a
+#      dedicated Loop construct) — unconfirmed.
+#   5. Whether Topic.SubmitResult correctly receives the flow's fast
+#      Response ({submissionId, message}) given kb_SubmissionIntake
+#      OrResubmit's own docstring notes that response is sent early
+#      while the flow keeps running the approval loop afterward — the
+#      OUTPUT mapping timing (does the Topic wait for exactly that
+#      Response, or something else) is assumed, not confirmed.
+# ---------------------------------------------------------------------
