@@ -9,8 +9,8 @@ Per [ADR 0001](../docs/adr/0001-teams-knowledge-assistant-platform.md), ALM for 
    ```powershell
    pac solution unpack --zipfile KnowledgeAssistant.zip --folder solutions/KnowledgeAssistant/src --packagetype Unmanaged
    ```
-3. Commit the unpacked source (`solutions/KnowledgeAssistant/src/`), PR-review it like any other text change.
-4. Promotion to Test/Prod repacks (`pac solution pack`) and imports as a managed solution via Power Platform Build Tools (Azure DevOps) or the equivalent GitHub Actions task.
+3. Commit the unpacked source (`solutions/KnowledgeAssistant/src/`), PR-review it like any other text change. **Automated**, as of [ADR 0004](../docs/adr/0004-deployment-pipeline.md): `.github/workflows/capture-dev-changes.yml` does steps 2-3 for you — export, unpack, open the PR — leaving only the review itself to a human.
+4. Promotion to Test/Prod repacks (`pac solution pack`) once and imports the same managed artifact into both — **implemented**, GitHub Actions (`.github/workflows/promote.yml`), not Azure DevOps Build Tools; ADR 0001 left that choice open, ADR 0004 closed it. Both `evaluation/scripts/test-permission-boundaries.ps1` and `measure-hallucination-rate.ps1` (CLAUDE.md rules 26/27) run as required, blocking steps against Test before Prod is even attempted.
 
 ## Hand-authored solution source — the deliberate exception, and why
 

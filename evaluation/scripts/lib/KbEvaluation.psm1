@@ -433,21 +433,6 @@ function Test-KbEvalGraphSearchFindsText {
     return [bool]($raw.ToLowerInvariant().Contains($SearchText.ToLowerInvariant()))
 }
 
-function Get-KbEvalGroupIdForScope {
-    <# Looks up an environment overlay's resolved object ID for grp-kb-<ScopePath>-<Role>. Throws if not yet resolved -- same "fail loudly on a missing ID" posture as the rest of this repo. #>
-    param(
-        [Parameter(Mandatory)]$Overlay,
-        [Parameter(Mandatory)][string]$ScopePath,
-        [Parameter(Mandatory)][ValidateSet('administrator', 'consumer')][string]$Role
-    )
-    $groupName = "grp-kb-$ScopePath-$Role"
-    $groupId = $Overlay.entra_group_object_ids[$groupName]
-    if (-not $groupId) {
-        throw "No resolved object ID for '$groupName' in this environment's overlay -- has 02-provision-entra-groups.ps1 run yet?"
-    }
-    return $groupId
-}
-
 function Remove-KbEvalUserFromGroup {
     <# Thin wrapper around KbProvisioning.psm1's Sync-KbGroupMembers -- reuses its tested add/remove machinery rather than a second, parallel Graph call. #>
     param([Parameter(Mandatory)][string]$GroupId, [Parameter(Mandatory)][string]$UserId)
@@ -479,6 +464,5 @@ Export-ModuleMember -Function `
     Get-KbEvalWilsonInterval, `
     Get-KbEvalUserToken, `
     Test-KbEvalGraphSearchFindsText, `
-    Get-KbEvalGroupIdForScope, `
     Remove-KbEvalUserFromGroup, `
     Add-KbEvalUserToGroup

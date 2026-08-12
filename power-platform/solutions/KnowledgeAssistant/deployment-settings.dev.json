@@ -4,7 +4,7 @@
     {
       "SchemaName": "kb_ScopeSiteConfigJson",
       "Value": "[{\"scopePath\":\"org\",\"siteUrl\":\"https://REPLACE-WITH-DEV-TENANT.sharepoint.com/sites/kb-org\",\"administratorGroupId\":\"00000000-0000-0000-0000-000000000000\"}]",
-      "_comment": "Illustrative ONE-scope example only (org). A real value needs every scope in ia-config.yaml — see 'Open item: scope/site config generator' in this solution's README; nothing in this repo generates this array yet, it is hand-maintained today."
+      "_comment": "Illustrative ONE-scope example only (org), still hand-authored. A real value needs every scope in ia-config.yaml -- run provisioning/scripts/21-generate-scope-site-config.ps1 -Environment dev once 02/03 have resolved real object IDs in provisioning/environments/dev.yaml (currently entra_group_object_ids: {} there, so the generator has nothing to compose from yet). See this solution's README's 'Scope/site config generator' section."
     },
     { "SchemaName": "kb_AdminSlaDays", "Value": "5" },
     { "SchemaName": "kb_AdminSlaReminderAtDays", "Value": "3" },

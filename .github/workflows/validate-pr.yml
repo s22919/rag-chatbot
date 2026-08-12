@@ -1,0 +1,95 @@
+name: Validate PR
+
+# No tenant access needed for any job here -- everything is static
+# validation against files already in the repo. Runs on every PR;
+# 01-validate-config.ps1 was already recommended for this in
+# provisioning/README.md's prerequisites section ("Run this first, and
+# in CI on every PR touching that file") but nothing actually ran it
+# in CI until this workflow. Same for the Pester suite -- provisioning/
+# README.md documents 14 test files as "written against documented
+# Pester 5 Mock semantics but not executed in the environment this
+# repo was scaffolded in (no PSGallery access there)" -- this is the
+# first place they actually run for real.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-config:
+    name: Validate ia-config.yaml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install powershell-yaml
+        shell: pwsh
+        run: Install-Module powershell-yaml -Scope CurrentUser -Force
+      - name: Run 01-validate-config.ps1
+        shell: pwsh
+        run: provisioning/scripts/01-validate-config.ps1
+
+  syntax-check:
+    name: PowerShell + YAML syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install powershell-yaml
+        shell: pwsh
+        run: Install-Module powershell-yaml -Scope CurrentUser -Force
+      - name: Parse every .ps1/.psm1 for syntax errors
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path . -Recurse -Include *.ps1, *.psm1 -File
+          $failed = $false
+          foreach ($f in $files) {
+            $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Host "::error file=$($f.FullName)::Parse errors: $(($errors | ForEach-Object { $_.Message }) -join '; ')"
+            }
+          }
+          Write-Host "Checked $($files.Count) PowerShell file(s)."
+          if ($failed) { throw "One or more PowerShell files failed to parse." }
+      - name: Parse every .yaml/.yml for validity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module powershell-yaml -ErrorAction Stop
+          $files = Get-ChildItem -Path . -Recurse -Include *.yaml, *.yml -File
+          $failed = $false
+          foreach ($f in $files) {
+            try {
+              ConvertFrom-Yaml (Get-Content -Path $f.FullName -Raw) | Out-Null
+            } catch {
+              $failed = $true
+              Write-Host "::error file=$($f.FullName)::$($_.Exception.Message)"
+            }
+          }
+          Write-Host "Checked $($files.Count) YAML file(s)."
+          if ($failed) { throw "One or more YAML files failed to parse." }
+
+  pester-tests:
+    name: Pester test suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install modules
+        shell: pwsh
+        run: |
+          Install-Module powershell-yaml, Pester -Scope CurrentUser -Force -AllowClobber
+      - name: Run provisioning/tests/*.Tests.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module Pester -MinimumVersion 5.0 -Force
+          $config = New-PesterConfiguration
+          $config.Run.Path = 'provisioning/tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config

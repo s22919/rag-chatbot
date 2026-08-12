@@ -121,7 +121,7 @@ switch ($Action) {
         }
 
         $userId = Resolve-KbUserId -UserPrincipalName $case.test_user_upn
-        $groupId = Get-KbEvalGroupIdForScope -Overlay $overlay -ScopePath $case.test_user_scope -Role $case.role
+        $groupId = Get-KbGroupIdForScope -Overlay $overlay -ScopePath $case.test_user_scope -Role $case.role
         Write-Host "Revoking: removing $($case.test_user_upn) from grp-kb-$($case.test_user_scope)-$($case.role)..."
         $syncResult = Remove-KbEvalUserFromGroup -GroupId $groupId -UserId $userId
         if ($syncResult.Errors.Count -gt 0) { throw "Revocation failed: $($syncResult.Errors -join '; ')" }

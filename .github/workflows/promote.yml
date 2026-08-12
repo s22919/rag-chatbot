@@ -1,0 +1,240 @@
+name: Promote (Test -> Prod)
+
+# The actual dev->test->prod release pipeline. Triggered by a merge to
+# main (i.e., after capture-dev-changes.yml's PR has been reviewed and
+# merged, or any other change to provisioning/ or ia-config.yaml) or
+# manually. See docs/adr/0004-deployment-pipeline.md for the full
+# design and its open items -- especially "Authentication" (the OIDC
+# wiring below is UNVERIFIED) and "Both evaluation gates... are wired
+# in... for real" (read before treating a green run as more than the
+# mechanism working).
+#
+# BUILD ONCE, PROMOTE THE SAME ARTIFACT: the solution is packed ONCE
+# (pack-solution job) and that exact .zip is what gets imported into
+# both Test and Prod -- Prod never triggers a fresh pack-solution run.
+# See the ADR section of the same name for why.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'power-platform/**'
+      - 'provisioning/**'
+      - 'docs/information-architecture/ia-config.yaml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: promote-${{ github.ref }}
+  cancel-in-progress: false   # never cancel a run partway through a prod promotion
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  provision-test:
+    name: Provision Test
+    uses: ./.github/workflows/provision-environment.yml
+    with:
+      environment: test
+    secrets: inherit
+
+  pack-solution:
+    name: Pack solution (once)
+    needs: provision-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pac CLI
+        uses: microsoft/powerplatform-actions/actions-install@v1
+      - name: Pack managed solution
+        uses: microsoft/powerplatform-actions/pack-solution@v1
+        with:
+          solution-folder: power-platform/solutions/KnowledgeAssistant/src
+          solution-file: out/KnowledgeAssistant.zip
+          solution-type: Managed
+      - name: Upload packed solution artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: knowledge-assistant-solution
+          path: out/KnowledgeAssistant.zip
+          retention-days: 90
+
+  deploy-solution-test:
+    name: Deploy solution to Test
+    needs: pack-solution
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download packed solution artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: knowledge-assistant-solution
+          path: out/
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_PAC_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Install pac CLI
+        uses: microsoft/powerplatform-actions/actions-install@v1
+      # UNVERIFIED — see docs/adr/0004-deployment-pipeline.md's "Authentication" section.
+      - name: Import into Test
+        uses: microsoft/powerplatform-actions/import-solution@v1
+        with:
+          environment-url: ${{ secrets.KB_TEST_ENVIRONMENT_URL }}
+          solution-file: out/KnowledgeAssistant.zip
+          settings-file: power-platform/solutions/KnowledgeAssistant/deployment-settings.test.json
+
+  evaluation-gates:
+    name: Evaluation gates (Test)
+    needs: deploy-solution-test
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install required PowerShell modules
+        shell: pwsh
+        run: |
+          Install-Module powershell-yaml, Az.Accounts, Az.KeyVault, Microsoft.Graph.Authentication, Microsoft.Graph.Groups, Microsoft.Graph.Users -Scope CurrentUser -Force -AllowClobber
+      - name: Azure login (OIDC — for Key Vault access via Get-KbSecret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_APP_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run the oversharing gate (test-permission-boundaries.ps1)
+        id: permission_gate
+        shell: pwsh
+        env:
+          KB_TENANT_ID: ${{ secrets.KB_TENANT_ID }}
+          KB_KEYVAULT_URI: ${{ secrets.KB_KEYVAULT_URI }}
+          KB_EVAL_ROPC_CLIENT_ID: ${{ secrets.KB_EVAL_ROPC_CLIENT_ID }}
+        run: |
+          evaluation/scripts/test-permission-boundaries.ps1 -Environment test
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::test-permission-boundaries.ps1 failed (exit $LASTEXITCODE) -- confirmed cross-scope leakage. See CLAUDE.md rule 26." }
+          exit $LASTEXITCODE
+
+      - name: Run the hallucination-rate ship gate (measure-hallucination-rate.ps1)
+        id: hallucination_gate
+        shell: pwsh
+        env:
+          KB_TENANT_ID: ${{ secrets.KB_TENANT_ID }}
+          KB_KEYVAULT_URI: ${{ secrets.KB_KEYVAULT_URI }}
+        run: |
+          evaluation/scripts/measure-hallucination-rate.ps1 -Environment test
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::measure-hallucination-rate.ps1 failed (exit $LASTEXITCODE) -- rate exceeded threshold or a forbidden document leaked. See CLAUDE.md rule 27." }
+          exit $LASTEXITCODE
+
+      # Neither gate script's own exit code can distinguish "0 real
+      # cases, nothing actually measured" from a genuine pass — both
+      # already say so in their own output. This step adds the
+      # pipeline-level check that catches that specifically: a loud
+      # warning, not a new hard failure (see the ADR's "Both
+      # evaluation gates..." section for why this doesn't block by
+      # default), so a green run can't be mistaken for "gates actually
+      # found something to check."
+      - name: Flag all-placeholder gate runs
+        if: always()
+        shell: pwsh
+        run: |
+          $reportsRoot = 'evaluation/reports'
+          function Get-LatestSummary($subdir) {
+            $dir = Get-ChildItem -Path (Join-Path $reportsRoot $subdir) -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending | Select-Object -First 1
+            if (-not $dir) { return $null }
+            $summaryPath = Join-Path $dir.FullName 'summary.json'
+            if (-not (Test-Path $summaryPath)) { return $null }
+            return Get-Content $summaryPath -Raw | ConvertFrom-Json
+          }
+          $permSummary = Get-LatestSummary 'permission-boundary'
+          $hallSummary = Get-LatestSummary 'hallucination-rate'
+          if (-not $permSummary -or @($permSummary.Cases).Count -eq 0) {
+            Write-Host "::warning::test-permission-boundaries.ps1 ran with ZERO real (non-placeholder) cases this run -- a passing/neutral exit code here is NOT evidence of anything. Fill in evaluation/testsets/permission-boundary/cases.yaml."
+          }
+          if (-not $hallSummary -or $null -eq $hallSummary.HallucinationRatePercent) {
+            Write-Host "::warning::measure-hallucination-rate.ps1 ran with ZERO conclusive (non-placeholder) cases this run -- a passing exit code here is NOT evidence of anything. Fill in evaluation/testsets/hallucination-rate-cases.yaml."
+          }
+
+      - name: Upload evaluation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-reports-test
+          path: evaluation/reports/
+          if-no-files-found: ignore
+
+  provision-prod:
+    name: Provision Prod
+    needs: evaluation-gates
+    uses: ./.github/workflows/provision-environment.yml
+    with:
+      environment: prod
+    secrets: inherit
+    # environment: prod on the underlying job (set inside
+    # provision-environment.yml) is what actually invokes GitHub's
+    # required-reviewer protection rule — this is the human sign-off
+    # gate, layered on top of the two automated gates above, not a
+    # replacement for them.
+
+  deploy-solution-prod:
+    name: Deploy solution to Prod
+    needs: provision-prod
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the SAME packed solution artifact built for Test
+        uses: actions/download-artifact@v4
+        with:
+          name: knowledge-assistant-solution
+          path: out/
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_PAC_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Install pac CLI
+        uses: microsoft/powerplatform-actions/actions-install@v1
+      # UNVERIFIED — see docs/adr/0004-deployment-pipeline.md's "Authentication" section.
+      - name: Import into Prod
+        uses: microsoft/powerplatform-actions/import-solution@v1
+        with:
+          environment-url: ${{ secrets.KB_PROD_ENVIRONMENT_URL }}
+          solution-file: out/KnowledgeAssistant.zip
+          settings-file: power-platform/solutions/KnowledgeAssistant/deployment-settings.prod.json
+
+  smoke-test-prod:
+    name: Post-deploy smoke test (Prod, informational)
+    needs: deploy-solution-prod
+    runs-on: ubuntu-latest
+    environment: prod
+    continue-on-error: true   # informational only — never blocks after Prod is already live; see evaluation/README.md's suggested cadence ("periodically in between", not a gate here)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install required PowerShell modules
+        shell: pwsh
+        run: Install-Module powershell-yaml, Az.Accounts, Az.KeyVault, Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_APP_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Run hallucination-rate gate against Prod (informational)
+        shell: pwsh
+        env:
+          KB_TENANT_ID: ${{ secrets.KB_TENANT_ID }}
+          KB_KEYVAULT_URI: ${{ secrets.KB_KEYVAULT_URI }}
+        run: evaluation/scripts/measure-hallucination-rate.ps1 -Environment prod
+      - name: Upload smoke-test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-reports-prod-smoke
+          path: evaluation/reports/hallucination-rate/
+          if-no-files-found: ignore

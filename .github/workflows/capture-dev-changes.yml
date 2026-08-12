@@ -1,0 +1,94 @@
+name: Capture Dev changes
+
+# Manual-only (workflow_dispatch): maker-portal changes to the
+# KnowledgeAssistant solution in the Dev Power Platform environment
+# aren't git-triggerable -- there's no webhook for "someone edited a
+# flow in the maker portal." This workflow exports the unmanaged
+# solution from Dev, unpacks it, and opens a PULL REQUEST against main
+# with the diff. It never pushes directly to main -- the same
+# PR-review discipline this repo already applies to every hand-
+# authored file (CLAUDE.md rule 19: "PR-review as text") applies to
+# machine-captured changes too. A human still has to look at the diff
+# and merge it, same as the normal maker-portal -> export -> unpack
+# workflow power-platform/README.md already documents, just with the
+# export/unpack steps automated instead of run by hand.
+#
+# UNVERIFIED — see docs/adr/0004-deployment-pipeline.md's
+# "Authentication" section: the exact OIDC-to-microsoft/powerplatform-
+# actions wiring below is this repo's single least-confident CI/CD
+# piece. Confirm against that action's current documentation before
+# trusting this against a real tenant.
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  capture:
+    name: Export, unpack, and PR the Dev solution
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_PAC_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          allow-no-subscriptions: true   # Power Platform admin scope isn't Azure-subscription-scoped
+
+      - name: Install pac CLI
+        uses: microsoft/powerplatform-actions/actions-install@v1
+
+      # UNVERIFIED input names/auth-context handoff -- see header comment above.
+      - name: Export unmanaged solution from Dev
+        uses: microsoft/powerplatform-actions/export-solution@v1
+        with:
+          environment-url: ${{ secrets.KB_DEV_ENVIRONMENT_URL }}
+          solution-name: KnowledgeAssistant
+          solution-output-file: out/KnowledgeAssistant.zip
+
+      - name: Unpack into power-platform/solutions/KnowledgeAssistant/src
+        uses: microsoft/powerplatform-actions/unpack-solution@v1
+        with:
+          solution-file: out/KnowledgeAssistant.zip
+          solution-folder: power-platform/solutions/KnowledgeAssistant/src
+          solution-type: Unmanaged
+          overwrite-files: true
+
+      - name: Check for changes
+        id: diff
+        run: |
+          if git diff --quiet -- power-platform/solutions/KnowledgeAssistant/src; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open PR with the captured diff
+        if: steps.diff.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          branch: capture-dev-changes/${{ github.run_number }}
+          commit-message: "Capture Dev solution changes (automated export/unpack)"
+          title: "Capture Dev solution changes (run #${{ github.run_number }})"
+          body: |
+            Automated export + unpack of the KnowledgeAssistant solution's
+            current state in Dev, via capture-dev-changes.yml.
+
+            **Review this diff the same way you'd review a hand-authored
+            change** — this only captures what's in Dev, it does not
+            validate it. See CLAUDE.md rule 19 and power-platform/
+            solutions/KnowledgeAssistant/README.md's reconciliation
+            procedure before assuming a captured flow definition is
+            correct just because it round-tripped through pac cleanly.
+          add-paths: power-platform/solutions/KnowledgeAssistant/src/**
+
+      - name: No changes detected
+        if: steps.diff.outputs.changed == 'false'
+        run: echo "Dev matches power-platform/solutions/KnowledgeAssistant/src already -- nothing to capture."

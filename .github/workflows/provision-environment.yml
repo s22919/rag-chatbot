@@ -1,0 +1,149 @@
+name: Provision environment
+
+# Reusable workflow — runs provisioning/scripts/00 through 21 against
+# ONE named environment, in their existing numeric order (that
+# ordering already encodes the real dependency chain — see
+# docs/adr/0004-deployment-pipeline.md, "Provisioning runs before
+# solution import"). Called twice from promote.yml (test, then prod,
+# gated between them) and independently dispatchable for ad hoc Dev
+# provisioning, since Dev is a maker's playground that shouldn't be
+# swept into the automatic Test->Prod chain.
+#
+# AUTH: see docs/adr/0004-deployment-pipeline.md's "Authentication"
+# section before trusting this against a real tenant — the
+# azure/login (OIDC) step below establishes the Az context Get-
+# KbSecret needs for Key Vault; Connect-MgGraph (inside 00-connect.
+# ps1) is CERT-based, not OIDC, and requires the matching certificate
+# to already be installed on the runner by a step this workflow does
+# NOT itself provide (an open item in the ADR, not solved here).
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+    secrets:
+      KB_TENANT_ID:
+        required: true
+      KB_APP_CLIENT_ID:
+        required: true
+      KB_APP_CERT_THUMBPRINT:
+        required: true
+      KB_KEYVAULT_URI:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to provision"
+        required: true
+        type: choice
+        options: [dev, test, prod]
+
+permissions:
+  id-token: write   # required for OIDC federated auth (azure/login)
+  contents: read
+
+jobs:
+  provision:
+    name: Provision ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}   # GitHub Environment — supplies environment-scoped secrets and, for prod, its required-reviewer protection rule
+    env:
+      KB_TENANT_ID: ${{ secrets.KB_TENANT_ID }}
+      KB_APP_CLIENT_ID: ${{ secrets.KB_APP_CLIENT_ID }}
+      KB_APP_CERT_THUMBPRINT: ${{ secrets.KB_APP_CERT_THUMBPRINT }}
+      KB_KEYVAULT_URI: ${{ secrets.KB_KEYVAULT_URI }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install required PowerShell modules
+        shell: pwsh
+        run: |
+          Install-Module powershell-yaml, Az.Accounts, Az.KeyVault, Microsoft.Graph.Authentication, Microsoft.Graph.Groups, Microsoft.Graph.Users, PnP.PowerShell, ExchangeOnlineManagement -Scope CurrentUser -Force -AllowClobber
+
+      - name: Azure login (OIDC — for Key Vault access via Get-KbSecret; reuses KB_APP_CLIENT_ID's federated credential, the same identity 00-connect.ps1 uses cert-based for Graph)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_APP_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # UNVERIFIED — see docs/adr/0004-deployment-pipeline.md's
+      # "Authentication" section: this step assumes a certificate
+      # matching KB_APP_CERT_THUMBPRINT is already present on the
+      # runner (e.g. installed by an earlier, org-specific step not
+      # shown here). Without it, 00-connect.ps1's Connect-MgGraph call
+      # below fails, and so does every PnP/Compliance connection later
+      # scripts self-establish.
+      - name: Establish Microsoft Graph session (00-connect.ps1)
+        shell: pwsh
+        run: provisioning/scripts/00-connect.ps1
+
+      - name: Run provisioning scripts 01-21 (${{ inputs.environment }})
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env = '${{ inputs.environment }}'
+          $scriptsDir = 'provisioning/scripts'
+          $reportsDir = "provisioning/reports/$env"
+          New-Item -ItemType Directory -Path $reportsDir -Force | Out-Null
+
+          # Existing numeric order IS the dependency order -- see
+          # docs/adr/0004-deployment-pipeline.md. 00 already ran above
+          # as its own step for clearer log separation.
+          $scripts = @(
+            '01-validate-config.ps1',
+            '02-provision-entra-groups.ps1',
+            '03-provision-sites-and-libraries.ps1',
+            '04-apply-archive-retention.ps1',
+            '05-register-knowledge-sources.ps1',
+            '06-validate-environment.ps1',
+            '07-assign-scope-admins.ps1',
+            '08-report-admin-access.ps1',
+            '09-provision-content-types.ps1',
+            '10-associate-content-types.ps1',
+            '11-assign-library-permissions.ps1',
+            '12-verify-library-permissions.ps1',
+            '13-verify-archive-retention.ps1',
+            '14-verify-library-file-types.ps1',
+            '16-provision-workflow-lists.ps1',
+            '17-apply-audit-retention.ps1',
+            '18-verify-audit-retention.ps1',
+            '19-provision-language-preference-store.ps1',
+            '20-provision-contribution-followup-store.ps1',
+            '21-generate-scope-site-config.ps1'
+          )
+          # 15-detect-drift.ps1 is intentionally NOT in this list --
+          # "meant to be scheduled, not run ad hoc" (its own docstring)
+          # and not part of a deployment's critical path.
+
+          foreach ($name in $scripts) {
+            $path = Join-Path $scriptsDir $name
+            Write-Host "`n=== Running $name -Environment $env ===" -ForegroundColor Cyan
+            $outputJson = Join-Path $reportsDir "$($name -replace '\.ps1$','').json"
+            $supportsOutputJson = (Get-Content $path -Raw) -match '\$OutputJson'
+            try {
+              if ($supportsOutputJson) {
+                & $path -Environment $env -OutputJson $outputJson
+              } else {
+                & $path -Environment $env
+              }
+              if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+                throw "$name exited with code $LASTEXITCODE"
+              }
+            } catch {
+              Write-Host "::error::$name failed: $($_.Exception.Message)"
+              throw
+            }
+          }
+
+      - name: Upload provisioning reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: provisioning-reports-${{ inputs.environment }}
+          path: provisioning/reports/${{ inputs.environment }}/
+          if-no-files-found: ignore

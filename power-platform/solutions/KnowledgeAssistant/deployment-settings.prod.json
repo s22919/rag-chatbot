@@ -1,7 +1,7 @@
 {
   "_comment": "UNVERIFIED SHAPE — see deployment-settings.dev.json's _comment; the same caveat applies here. Values below are placeholders, not this repo's real prod-tenant coordinates — same posture as provisioning/environments/prod.yaml.",
   "EnvironmentVariables": [
-    { "SchemaName": "kb_ScopeSiteConfigJson", "Value": "[]" },
+    { "SchemaName": "kb_ScopeSiteConfigJson", "Value": "[]", "_comment": "Empty until provisioning/scripts/21-generate-scope-site-config.ps1 -Environment prod has been run for real -- see that script and power-platform/solutions/KnowledgeAssistant/README.md's 'Scope/site config generator' section. Requires 02/03 to have resolved real object IDs in provisioning/environments/prod.yaml first, which they haven't yet (entra_group_object_ids: {} there today)." },
     { "SchemaName": "kb_AdminSlaDays", "Value": "5" },
     { "SchemaName": "kb_AdminSlaReminderAtDays", "Value": "3" },
     { "SchemaName": "kb_SubmitterCorrectionSlaDays", "Value": "14" },
