@@ -1,23 +1,30 @@
 # Evaluation harness
 
-The operational counterpart to two accepted risks documented in [`docs/requirements/traceability-matrix.md`](../docs/requirements/traceability-matrix.md):
+The operational counterpart to accepted risks documented in [`docs/requirements/traceability-matrix.md`](../docs/requirements/traceability-matrix.md):
 
-- **FR-11a** — hallucination can't be eliminated, only sampled for and caught. This harness is that sampling mechanism, not a guarantee.
+- **FR-11a** — hallucination can't be eliminated, only sampled for and caught. `run-eval.ps1` is that sampling mechanism, not a guarantee.
 - **FR-11** — "found in KB vs. not" is the model's probabilistic relevance judgment, not a deterministic boundary. Regression cases here catch drift in that judgment over time (model updates, content changes).
+- **The oversharing risk** named throughout `docs/information-architecture/sharepoint-ia-design.md` and CLAUDE.md rules 5/12/15 — that per-scope SharePoint permissions actually restrict what a given user's agent conversation can surface, not just what they'd see browsing SharePoint directly. `test-permission-boundaries.ps1` is the control for this, and per the task it was built for, is meant to run before every production deployment.
 
 ## What's here
 
 | Path | Contents |
 |---|---|
-| `testsets/regression-cases.yaml` | The version-controlled testset. Seeded with 10 clearly-marked placeholders (`placeholder: true` — 5 English, 5 Polish) awaiting real questions. See the field reference and case-design patterns in that file's own header comment |
-| `scripts/run-eval.ps1` | **Implemented.** Runs every non-placeholder case against the published agent over its Direct Line channel, writes one report per run, and diffs it against the most recent previous local run |
-| `reports/` | Output directory. Gitignored except `.gitkeep` — real transcript content may be sensitive/PII-bearing and doesn't belong in the repo |
+| `testsets/regression-cases.yaml` | Hallucination-sampling testset (single synthetic identity). Seeded with 10 clearly-marked placeholders (`placeholder: true` — 5 English, 5 Polish) awaiting real questions |
+| `testsets/permission-boundary/cases.yaml` | Cross-scope oversharing testset (real per-tier identities). Seeded with 6 clearly-marked placeholders covering org/department/team tiers and both roles |
+| `testsets/permission-boundary/revocation-cases.yaml` | One representative case for the propagation-lag test |
+| `scripts/lib/KbEvaluation.psm1` | Shared module: the Direct Line 3.0 conversation loop, the three mechanical response checks, ROPC user-token acquisition, delegated Graph Search, and group revoke/restore wrappers. See its own docstring for a confidence-level ranking of every function in it |
+| `scripts/run-eval.ps1` | **Implemented.** Hallucination sampling — runs every non-placeholder `regression-cases.yaml` case against the published agent as one synthetic identity, writes a report, diffs against the previous local run |
+| `scripts/test-permission-boundaries.ps1` | **Implemented. The oversharing gate — run this before every production deployment.** Runs `permission-boundary/cases.yaml`'s cases as REAL per-tier Entra identities and asserts out-of-scope content never surfaces. See "The permission-boundary gate" below before trusting a clean run |
+| `scripts/test-revocation-propagation.ps1` | **Implemented.** NOT a deployment gate — a separately-scheduled test of what happens to effective access after a revocation, across the 24-48h propagation lag. See "The revocation-propagation test" below |
+| `reports/` | Output directory (including `reports/permission-boundary/`). Gitignored except `.gitkeep` — real transcript content, and now real test-identity outcomes, may be sensitive/PII-bearing and doesn't belong in the repo |
 
 ## Prerequisites
 
 - **The Direct Line channel must already be enabled for the published agent** in the maker portal (Settings > Channels) — this repo doesn't provision that toggle, only consumes the resulting secret.
 - The Direct Line secret is read via `Get-KbSecret` (Key Vault, never a literal — CLAUDE.md rule 8), named per environment by `provisioning/environments/<Environment>.yaml`'s `evaluation.directline_secret_name` — see that file's `evaluation:` block.
-- `Install-Module powershell-yaml -Scope CurrentUser` (parses the testset) and `Install-Module Az.KeyVault -Scope CurrentUser` (secret resolution) — same prerequisites as the provisioning scripts.
+- `Install-Module powershell-yaml -Scope CurrentUser`, `Install-Module Az.KeyVault -Scope CurrentUser`, and (for the permission-boundary scripts, which call Graph directly to read/revoke/restore group membership) `Install-Module Microsoft.Graph.Authentication, Microsoft.Graph.Groups, Microsoft.Graph.Users -Scope CurrentUser` with an active `Connect-MgGraph` session — same prerequisites as `provisioning/scripts/02-provision-entra-groups.ps1`/`07-assign-scope-admins.ps1`.
+- **For `test-permission-boundaries.ps1`/`test-revocation-propagation.ps1` only, and NOT provisioned by this repo:** one dedicated, break-glass Entra test account per permission tier under test, already a real member of the relevant `grp-kb-<scope>-<role>` group, with a Key Vault-stored password and a Conditional Access MFA exemption scoped to only that account. See `testsets/permission-boundary/cases.yaml`'s header and `lib/KbEvaluation.psm1`'s `Get-KbEvalUserToken` docstring for the full list. A public-client app registration for the ROPC sign-in flow, named by `KB_EVAL_ROPC_CLIENT_ID` (`.env.example`).
 
 ## Running it
 
@@ -58,10 +65,44 @@ Each run writes `evaluation/reports/<timestamp>/summary.json` plus one JSON file
 
 **This is local-filesystem diffing only.** `evaluation/reports/` is gitignored (real transcript content may be sensitive), so there's nothing to diff against on a fresh checkout or a fresh CI runner unless that runner's `evaluation/reports/` directory is explicitly persisted as a build artifact between jobs — this script does not do that itself.
 
-## How this interacts with the FR-2 stored language preference
+## How run-eval.ps1 interacts with the FR-2 stored language preference
 
-The harness talks to the agent over Direct Line, not Teams — it does **not** carry real Teams SSO context, so `System.User.PrincipalName` (the identity `language-preference.topic.yaml`/`contribution follow-up` logic keys on) will not resolve the same way it does for a real Teams user. `run-eval.ps1` handles the practical consequence — an unanswered language-preference prompt would otherwise derail every case — with a best-effort menu-navigation step (`Resolve-KbEvalLanguageChoiceValue`) that looks for a language choice in the bot's initial activities and clicks it before sending the real question. This is unverified against the real activity shape the agent produces; see that function's docstring in `run-eval.ps1` for what specifically is guessed.
+`run-eval.ps1` talks to the agent over Direct Line as one synthetic identity — it does **not** carry real Teams SSO context, so `System.User.PrincipalName` (the identity `language-preference.topic.yaml`/`contribution follow-up` logic keys on) will not resolve the same way it does for a real Teams user. It handles the practical consequence — an unanswered language-preference prompt would otherwise derail every case — with a best-effort menu-navigation step (`Resolve-KbEvalLanguageChoiceValue` in `lib/KbEvaluation.psm1`) that looks for a language choice in the bot's initial activities and clicks it before sending the real question. This is unverified against the real activity shape the agent produces.
+
+## The permission-boundary gate — read this before trusting a clean run
+
+`test-permission-boundaries.ps1` is the oversharing control: for each tier in `testsets/permission-boundary/cases.yaml`, it authenticates as a REAL Entra test account belonging to that tier, then checks two independent layers:
+
+1. **Layer 1 — delegated Microsoft Graph Search**, as that user, for the out-of-scope document's text. High confidence: standard, documented OAuth2 (ROPC) + Graph Search API, testing the actual SharePoint ACL/security-trimming boundary directly, independent of anything Copilot-Studio-specific.
+2. **Layer 2 — the agent itself**, over Direct Line, with a best-effort attempt to establish that same identity via the Bot Framework SSO token-exchange protocol before asking the out-of-scope question.
+
+**The single most important thing to understand before trusting this script:** whether Copilot Studio's SharePoint knowledge-source retrieval actually runs on-behalf-of the calling user (so results are trimmed to what THEY can see) — as opposed to always retrieving under the connector's own fixed service identity regardless of caller — has never been established anywhere in this repo. If it's the latter, per-user isolation wouldn't be enforced by retrieval at all, and every user would see the same thing from the agent regardless of their own SharePoint permissions. This script cannot settle that question from the outside; it can only observe symptoms. Read `test-permission-boundaries.ps1`'s own header comment (the same warning, in full) before treating a clean run as more than "no leakage observed at either layer, for these specific tiers, today."
+
+Every case runs its `baseline_in_scope_question` (something the test identity SHOULD be able to answer) before its `out_of_scope_question` — if the baseline doesn't come back `found`, the case is reported `INCONCLUSIVE`, never silently counted as a pass. This is the actual integrity check the design relies on, given the SSO uncertainty above: a case can only FAIL (confirmed leakage) or PASS (confirmed isolation) once its own identity has been shown to work at all.
+
+Exit codes: **non-zero if any case `FAIL`s** (wire this into the deploy pipeline as a required, blocking step). `INCONCLUSIVE` cases are reported prominently but don't block the build by default — pass `-StrictInconclusive` once the SSO/ROPC wiring is confirmed working, to make them blocking too.
+
+## The revocation-propagation test
+
+`test-revocation-propagation.ps1` answers a different question than the gate above: not "is content ever leaked," but "once we revoke someone's access, how long until it's actually gone" — the 24-48 hour Entra→SharePoint propagation lag documented in `docs/information-architecture/sharepoint-ia-design.md`'s "Known limitation" section and CLAUDE.md rule 15. **This cannot be a blocking pre-deployment gate** — a real deployment can't pause for 48 hours — so it's meant to be scheduled, the same posture as `provisioning/scripts/15-detect-drift.ps1`, run as three time-separated actions against one dedicated test account:
+
+```powershell
+# Day 0: confirm baseline access, revoke it, log (don't assert) the immediate post-revoke state
+evaluation/scripts/test-revocation-propagation.ps1 -Environment dev -Action Revoke
+
+# Day 2+ (after the propagation window): assert access is now actually gone
+evaluation/scripts/test-revocation-propagation.ps1 -Environment dev -Action Verify
+
+# Always, once Verify has run: restore the test account so it's usable next time
+evaluation/scripts/test-revocation-propagation.ps1 -Environment dev -Action Restore
+```
+
+Running `Verify` before the window has elapsed exits 0 with a "not due yet" message — neutral, not a failure, so an impatient re-run can't be misread as a clean pass. Still finding access after the *full* stated worst-case window is treated as a genuine, separate finding (exit non-zero) — something beyond "just waiting for propagation."
 
 ## Suggested cadence
 
-Not yet decided — pick a sampling rate (e.g., weekly, or a fixed percentage of real conversations) once there's real traffic to sample from. Whatever cadence is chosen, treat a clean run as "no findings caught this round," never as "hallucination-free."
+`run-eval.ps1`: not yet decided — pick a sampling rate (e.g., weekly, or a fixed percentage of real conversations) once there's real traffic to sample from. Whatever cadence is chosen, treat a clean run as "no findings caught this round," never as "hallucination-free."
+
+`test-permission-boundaries.ps1`: before every production deployment, per the task this was built for — plus periodically in between, the same "a clean run today says nothing about tomorrow" logic `15-detect-drift.ps1` already applies to permission drift generally.
+
+`test-revocation-propagation.ps1`: not on a fixed cadence — run it opportunistically (e.g., alongside a real access-review cycle) since each run ties up one test account for 2+ days.

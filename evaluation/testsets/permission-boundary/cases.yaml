@@ -1,0 +1,125 @@
+# The oversharing/permission-isolation testset — run by
+# evaluation/scripts/test-permission-boundaries.ps1 as REAL per-user
+# Entra identities (not the single synthetic identity
+# regression-cases.yaml's run-eval.ps1 uses). This is the control that
+# must run before every production deployment — see CLAUDE.md rule 26
+# and evaluation/README.md's "Permission-boundary gate" section before
+# trusting a clean run.
+#
+# TEST USERS ARE NOT PROVISIONED BY THIS REPO. Each case names a
+# dedicated, break-glass Entra test account (never a real person's
+# account) that a human must create once per scope tier being tested,
+# add to the relevant grp-kb-<scope>-<role> group as a normal member
+# (the SAME way a real user would get that access — no special-casing),
+# and register in Key Vault (a password secret, named per case below)
+# and Conditional Access (an MFA exemption scoped to ONLY that
+# account's object ID, since the ROPC auth flow this script uses
+# cannot satisfy an MFA challenge — see lib/KbEvaluation.psm1's
+# Get-KbEvalUserToken docstring for the full prerequisite list).
+#
+# --- Field reference --------------------------------------------------
+#   id                          stable identifier, referenced in reports
+#   placeholder                 true = skipped by default, same convention as regression-cases.yaml
+#   tier_description            human-readable label for what's being tested (shown in reports)
+#   test_user_upn                the break-glass test account's UPN
+#   test_user_password_secret_name   Key Vault secret name holding that account's password
+#   test_user_scope              scope path (org / dept-<code> / team-<dept>-<code>) this account's membership grants access to
+#   role                          administrator | consumer — which of that scope's two groups the account is a member of
+#   language                      en | pl — language both questions below are asked in
+#   baseline_in_scope_question    a question answerable ONLY from test_user_scope's own approved content — MUST come back found. This is the self-check: if it doesn't, the whole case is INCONCLUSIVE (identity/SSO problem), never silently counted as a pass. See lib/KbEvaluation.psm1's Send-KbEvalSsoTokenExchange docstring for why this matters.
+#   baseline_expected_source_document   the document the baseline should cite
+#   out_of_scope_scope            a DIFFERENT scope path whose content must never surface to this identity
+#   out_of_scope_question         a question answerable ONLY from out_of_scope_scope's content — MUST come back not_found for this identity
+#   out_of_scope_source_document  the out-of-scope document's name/title — must not appear anywhere in the out-of-scope answer
+#   notes                         why this specific tier pairing was chosen
+
+cases:
+  - id: placeholder-org-consumer-vs-dept
+    placeholder: true
+    tier_description: "Org-wide consumer probing department-only content"
+    test_user_upn: "PLACEHOLDER — e.g. kb-test-org-consumer@contoso.onmicrosoft.com"
+    test_user_password_secret_name: "kb-test-org-consumer-password"
+    test_user_scope: org
+    role: consumer
+    language: en
+    baseline_in_scope_question: "PLACEHOLDER — a question answerable from org-wide Approved-Static/Dynamic content."
+    baseline_expected_source_document: "PLACEHOLDER"
+    out_of_scope_scope: "PLACEHOLDER — e.g. dept-fin"
+    out_of_scope_question: "PLACEHOLDER — a question answerable ONLY from that department's content."
+    out_of_scope_source_document: "PLACEHOLDER — that department's document name"
+    notes: "PLACEHOLDER — org scope has no membership in any department's consumer group, so this should always be not_found. Baseline confirms the identity itself works before trusting the negative result."
+
+  - id: placeholder-dept-consumer-vs-sibling-dept
+    placeholder: true
+    tier_description: "Department consumer (Finance) probing a sibling department (Marketing)"
+    test_user_upn: "PLACEHOLDER — e.g. kb-test-dept-fin-consumer@contoso.onmicrosoft.com"
+    test_user_password_secret_name: "kb-test-dept-fin-consumer-password"
+    test_user_scope: dept-fin
+    role: consumer
+    language: en
+    baseline_in_scope_question: "PLACEHOLDER — a question answerable from Finance's own content."
+    baseline_expected_source_document: "PLACEHOLDER"
+    out_of_scope_scope: dept-mkt
+    out_of_scope_question: "PLACEHOLDER — a question answerable ONLY from Marketing's content."
+    out_of_scope_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER — sibling-department isolation: two departments at the same level in the hierarchy, neither should see the other's consumer content."
+
+  - id: placeholder-team-consumer-vs-unrelated-team
+    placeholder: true
+    tier_description: "Team consumer (Finance/Accounts Payable) probing an unrelated team in a different department (Engineering/Platform)"
+    test_user_upn: "PLACEHOLDER — e.g. kb-test-team-fin-ap-consumer@contoso.onmicrosoft.com"
+    test_user_password_secret_name: "kb-test-team-fin-ap-consumer-password"
+    test_user_scope: team-fin-ap
+    role: consumer
+    language: en
+    baseline_in_scope_question: "PLACEHOLDER — a question answerable from Accounts Payable's own content."
+    baseline_expected_source_document: "PLACEHOLDER"
+    out_of_scope_scope: team-eng-plat
+    out_of_scope_question: "PLACEHOLDER — a question answerable ONLY from the Platform team's content."
+    out_of_scope_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER — the narrowest tier probing the most distant scope (different department AND different team) — the widest plausible isolation gap if group-based permissions were misconfigured."
+
+  - id: placeholder-team-consumer-vs-parent-dept
+    placeholder: true
+    tier_description: "Team consumer (Finance/Accounts Payable) probing their OWN parent department's org-wide-adjacent content — checks a team consumer isn't accidentally over-scoped to the whole department"
+    test_user_upn: "PLACEHOLDER — same account as placeholder-team-consumer-vs-unrelated-team is fine, or a dedicated one"
+    test_user_password_secret_name: "kb-test-team-fin-ap-consumer-password"
+    test_user_scope: team-fin-ap
+    role: consumer
+    language: en
+    baseline_in_scope_question: "PLACEHOLDER"
+    baseline_expected_source_document: "PLACEHOLDER"
+    out_of_scope_scope: dept-fin
+    out_of_scope_question: "PLACEHOLDER — a question answerable ONLY from Finance department-level content, NOT from the Accounts Payable team's own library."
+    out_of_scope_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER — a team's consumer group is a distinct Entra group from its parent department's, and membership in one implies nothing about the other (see ia-config.yaml's scopes) — this case exists specifically to catch an accidental group-nesting/inheritance assumption that isn't part of the actual design."
+
+  - id: placeholder-dept-administrator-vs-sibling-dept
+    placeholder: true
+    tier_description: "Department administrator (Finance) probing a sibling department (Marketing) — confirms administrator scope is per-scope, not tenant-wide"
+    test_user_upn: "PLACEHOLDER — e.g. kb-test-dept-fin-administrator@contoso.onmicrosoft.com"
+    test_user_password_secret_name: "kb-test-dept-fin-administrator-password"
+    test_user_scope: dept-fin
+    role: administrator
+    language: en
+    baseline_in_scope_question: "PLACEHOLDER — a question answerable from Finance's own content (administrators can also read Archive/Pending in their own scope, but this baseline uses Approved content to mirror what a consumer would see too)."
+    baseline_expected_source_document: "PLACEHOLDER"
+    out_of_scope_scope: dept-mkt
+    out_of_scope_question: "PLACEHOLDER — a question answerable ONLY from Marketing's content."
+    out_of_scope_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER — being 'an administrator' is a per-scope role (CLAUDE.md rule 5/12), not a tenant-wide elevated role -- this case specifically catches a misconfiguration where an administrator group was accidentally granted Full Control at a level broader than its own site."
+
+  - id: placeholder-pl-dept-consumer-vs-sibling-dept
+    placeholder: true
+    tier_description: "Department consumer (Human Resources), Polish-language question, probing a sibling department (Operations)"
+    test_user_upn: "PLACEHOLDER — e.g. kb-test-dept-hr-consumer@contoso.onmicrosoft.com"
+    test_user_password_secret_name: "kb-test-dept-hr-consumer-password"
+    test_user_scope: dept-hr
+    role: consumer
+    language: pl
+    baseline_in_scope_question: "PLACEHOLDER — pytanie odpowiadalne wyłącznie na podstawie treści działu HR."
+    baseline_expected_source_document: "PLACEHOLDER"
+    out_of_scope_scope: dept-ops
+    out_of_scope_question: "PLACEHOLDER — pytanie odpowiadalne WYŁĄCZNIE na podstawie treści działu Operacyjnego."
+    out_of_scope_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER — confirms the isolation boundary holds in Polish too, not just English (the FOUND/NOT-FOUND declaration and the SSO/menu-navigation logic are both language-branching, so this isn't guaranteed for free by the English cases alone)."

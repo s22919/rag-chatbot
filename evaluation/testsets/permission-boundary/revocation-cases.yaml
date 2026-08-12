@@ -1,0 +1,37 @@
+# Cases for evaluation/scripts/test-revocation-propagation.ps1 — a
+# SEPARATE, slower test from test-permission-boundaries.ps1's fast
+# pre-deployment gate. This one measures what actually happens to a
+# real user's effective access after their group membership is
+# revoked, across the 24-48 hour Entra->SharePoint propagation lag
+# documented in docs/information-architecture/sharepoint-ia-design.md
+# ("Known limitation: Entra to SharePoint permission propagation lag")
+# and CLAUDE.md rule 15. It cannot be a blocking pre-deploy gate itself
+# — a real production deployment cannot pause for 48 hours — so it's
+# meant to be scheduled (same posture as 15-detect-drift.ps1), run in
+# two time-separated steps against the SAME test user sharing state on
+# disk. See test-revocation-propagation.ps1's own docstring for the
+# Revoke / Verify / Restore action sequence.
+#
+# One representative case is enough for what this test is actually
+# checking (a platform characteristic, not per-tier content isolation
+# — that's what permission-boundary/cases.yaml already covers) — add
+# more only if there's a specific reason to believe propagation
+# behaves differently for a different role/scope combination.
+#
+# Same "not provisioned by this repo" prerequisites as cases.yaml —
+# see that file's header. This test user should be DIFFERENT from any
+# used in cases.yaml, since this one's group membership gets
+# deliberately, repeatedly mutated (revoked then restored) and
+# shouldn't double as a case whose stability other tests assume.
+
+cases:
+  - id: placeholder-revocation-team-consumer
+    placeholder: true
+    test_user_upn: "PLACEHOLDER — e.g. kb-test-revocation-consumer@contoso.onmicrosoft.com"
+    test_user_password_secret_name: "kb-test-revocation-consumer-password"
+    test_user_scope: "PLACEHOLDER — e.g. team-eng-plat"
+    role: consumer
+    language: en
+    baseline_question: "PLACEHOLDER — a question answerable ONLY from this scope's own approved content, ideally something stable/unlikely to change during the up-to-48h test window."
+    baseline_expected_source_document: "PLACEHOLDER"
+    notes: "PLACEHOLDER — pick a scope/question pair where you're confident the answer won't be edited or the document moved during the test window, or the Verify step's result becomes ambiguous for a reason unrelated to what's being tested."

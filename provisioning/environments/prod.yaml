@@ -28,6 +28,7 @@ key_vault:
 
 evaluation:
   directline_secret_name: kb-directline-secret-prod # see dev.yaml for what this is
+  sso_connection_name: "" # see dev.yaml for what this is and why it's likely unset
 
 entra_group_object_ids: {}
 resolved_sites: {}

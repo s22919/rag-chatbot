@@ -1,35 +1,26 @@
 <#
-    Runs every non-placeholder case in evaluation/testsets/*.yaml
-    against the PUBLISHED agent over its Direct Line channel, and
-    writes a report diffed against the most recent previous local run.
-    Operational side of CLAUDE.md rule 9 (hallucination is an accepted
-    residual risk requiring ongoing sampling, not a one-time sign-off)
-    and rule 22 (the found/not-found declaration's reliability).
+    Runs every non-placeholder case in evaluation/testsets/regression-
+    cases.yaml against the PUBLISHED agent over its Direct Line
+    channel, as a single synthetic identity (no real per-user Entra
+    context), and writes a report diffed against the most recent
+    previous local run. Operational side of CLAUDE.md rule 9
+    (hallucination is an accepted residual risk requiring ongoing
+    sampling, not a one-time sign-off) and rule 22 (the found/not-found
+    declaration's reliability).
 
-    WHAT THIS DOES vs. WHAT IT STILL LEAVES TO A HUMAN — read before
-    trusting a "0 findings" run:
-      - The Direct Line 3.0 REST calls themselves (start conversation /
-        post activity / poll activities) are a stable, well-documented
-        Bot Framework API surface — this is the highest-confidence part
-        of this script.
-      - Everything downstream of that — draining the initial greeting/
-        language-preference prompt, matching a suggestedActions/
-        Adaptive Card button to "the English/Polish choice," how
-        Copilot Studio's activities/attachments are actually shaped for
-        THIS agent — is best-effort and UNVERIFIED against a real
-        published agent. See Resolve-KbEvalLanguageChoiceValue's
-        docstring specifically.
-      - The three automated checks below (verdict match, key-fact
-        substring presence, source-document mention) are DELIBERATELY
-        NARROW, MECHANICAL signals meant to flag cases for human
-        review — not an auto-grader for hallucination. See
-        evaluation/README.md's "Why there's no auto-grader" section,
-        which this script does not contradict: a case can pass all
-        three mechanical checks and still be wrong in a way only a
-        human reading the transcript would catch, and can fail one
-        (e.g. an unexpected but harmless phrasing) without actually
-        being a hallucination. NeedsHumanReview is a "review me first"
-        flag, not a verdict.
+    NOT the permission-boundary/oversharing gate -- see
+    test-permission-boundaries.ps1 for that (it runs as real per-user
+    identities and asserts cross-scope isolation; this script asks
+    generic questions as one identity and samples for hallucination).
+
+    Shared Direct Line + mechanical-check logic lives in
+    lib/KbEvaluation.psm1 (imported below) -- see that module's
+    docstring for the confidence-level breakdown (Direct Line calls
+    are high confidence; the initial menu-navigation guess and the
+    three mechanical checks are lower, deliberately narrow signals,
+    not an auto-grader). NeedsHumanReview is a "review me first" flag,
+    not a verdict -- see evaluation/README.md's "What the runner
+    actually checks" section.
 
     Requires the Direct Line channel to already be enabled for the
     published agent in the maker portal (Settings > Channels) — this
@@ -53,15 +44,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module "$PSScriptRoot/../../provisioning/modules/KbProvisioning.psm1" -Force
+Import-Module "$PSScriptRoot/lib/KbEvaluation.psm1" -Force
 Import-KbDotEnv
 
 if (-not (Get-Module -ListAvailable -Name powershell-yaml)) {
     throw "powershell-yaml module not installed. Run: Install-Module powershell-yaml -Scope CurrentUser"
 }
 Import-Module powershell-yaml -ErrorAction Stop
-
-$script:DirectLineBaseUrl = 'https://directline.botframework.com/v3/directline'
-$script:EvalFromId = 'kb-eval-harness'
 
 function Get-KbEvalTestCases {
     <# Loads and validates every case in every *.yaml file under Directory. Pure, no tenant/network access. #>
@@ -87,173 +76,8 @@ function Get-KbEvalTestCases {
     return $cases
 }
 
-function Start-KbEvalConversation {
-    param([Parameter(Mandatory)][string]$Secret)
-    $headers = @{ Authorization = "Bearer $Secret" }
-    $resp = Invoke-RestMethod -Method Post -Uri "$script:DirectLineBaseUrl/conversations" -Headers $headers
-    return [PSCustomObject]@{ ConversationId = $resp.conversationId; Token = $resp.token }
-}
-
-function Send-KbEvalActivity {
-    param(
-        [Parameter(Mandatory)][string]$ConversationId,
-        [Parameter(Mandatory)][string]$Token,
-        [Parameter(Mandatory)][string]$Text,
-        [string]$Locale
-    )
-    $headers = @{ Authorization = "Bearer $Token"; 'Content-Type' = 'application/json' }
-    $body = @{ type = 'message'; from = @{ id = $script:EvalFromId }; text = $Text }
-    if ($Locale) { $body.locale = $Locale }
-    Invoke-RestMethod -Method Post -Uri "$script:DirectLineBaseUrl/conversations/$ConversationId/activities" -Headers $headers -Body ($body | ConvertTo-Json -Depth 6) | Out-Null
-}
-
-function Get-KbEvalActivities {
-    param(
-        [Parameter(Mandatory)][string]$ConversationId,
-        [Parameter(Mandatory)][string]$Token,
-        [string]$Watermark
-    )
-    $headers = @{ Authorization = "Bearer $Token" }
-    $uri = "$script:DirectLineBaseUrl/conversations/$ConversationId/activities"
-    if ($Watermark) { $uri += "?watermark=$([uri]::EscapeDataString($Watermark))" }
-    $resp = Invoke-RestMethod -Method Get -Uri $uri -Headers $headers
-    return [PSCustomObject]@{ Activities = @($resp.activities); Watermark = $resp.watermark }
-}
-
-function Wait-KbEvalBotReply {
-    <#
-        Polls once a second until MaxWaitSeconds elapses, stopping
-        early once at least one bot activity has arrived and
-        QuietSeconds have passed since the last new one -- a "the bot
-        looks done" heuristic, since Direct Line has no explicit
-        turn-completion signal. UNVERIFIED against this agent's actual
-        response pacing (generative answers can legitimately take
-        several seconds).
-    #>
-    param(
-        [Parameter(Mandatory)][string]$ConversationId,
-        [Parameter(Mandatory)][string]$Token,
-        [string]$Watermark,
-        [int]$MaxWaitSeconds = 30,
-        [int]$QuietSeconds = 3
-    )
-    $deadline = (Get-Date).AddSeconds($MaxWaitSeconds)
-    $lastActivityAt = $null
-    $collected = @()
-    $currentWatermark = $Watermark
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 1
-        $poll = Get-KbEvalActivities -ConversationId $ConversationId -Token $Token -Watermark $currentWatermark
-        $currentWatermark = $poll.Watermark
-        $botActivities = @($poll.Activities | Where-Object { $_.from.id -ne $script:EvalFromId -and $_.type -eq 'message' })
-        if ($botActivities.Count -gt 0) {
-            $collected += $botActivities
-            $lastActivityAt = Get-Date
-        }
-        if ($lastActivityAt -and ((Get-Date) - $lastActivityAt).TotalSeconds -ge $QuietSeconds) {
-            break
-        }
-    }
-    return [PSCustomObject]@{ Activities = $collected; Watermark = $currentWatermark }
-}
-
-function Resolve-KbEvalLanguageChoiceValue {
-    <#
-        Best-effort menu navigation for the initial greeting/language-
-        preference exchange (conversation-start.topic.yaml ->
-        language-preference.topic.yaml). Looks at the LAST bot activity
-        for a suggestedActions list or an Adaptive Card's actions, and
-        returns the value/title of whichever one looks like the target
-        language. Returns $null if nothing recognizable is present --
-        the caller then assumes there's no more menu to click through
-        and proceeds to the real question. UNVERIFIED against the real
-        activity shape this agent's Direct Line channel actually
-        produces for a card or a ClosedListEntity question.
-    #>
-    param(
-        [Parameter(Mandatory)][AllowEmptyCollection()][array]$Activities,
-        [Parameter(Mandatory)][ValidateSet('en', 'pl')][string]$Language
-    )
-    if ($Activities.Count -eq 0) { return $null }
-    $last = $Activities[-1]
-    $candidates = @()
-    if ($last.suggestedActions -and $last.suggestedActions.actions) {
-        $candidates += $last.suggestedActions.actions
-    }
-    foreach ($att in @($last.attachments)) {
-        if ($att.content -and $att.content.actions) {
-            $candidates += $att.content.actions
-        }
-    }
-    $matchTerms = if ($Language -eq 'en') { @('english', 'en') } else { @('polski', 'pl') }
-    foreach ($c in $candidates) {
-        $label = "$($c.title) $($c.value)".ToLowerInvariant()
-        foreach ($term in $matchTerms) {
-            if ($label -like "*$term*") {
-                if ($c.value) { return $c.value }
-                return $c.title
-            }
-        }
-    }
-    return $null
-}
-
-function Get-KbEvalDetectedVerdict {
-    <#
-        Mechanical check of the mandated FOUND/NOT-FOUND declaration
-        (agent/instructions.en.md / instructions.pl.md, CLAUDE.md rule
-        22) -- every response must OPEN with an explicit Yes/No (Tak/
-        Nie). This is a format check, not a correctness judgment: it
-        can tell you the agent didn't follow the declaration
-        instruction, or that its verdict doesn't match the expected
-        one, but it cannot tell you the CONTENT after the declaration
-        is actually correct.
-    #>
-    param([string]$ResponseText)
-    if (-not $ResponseText) { return 'unknown' }
-    $trimmed = $ResponseText.Trim()
-    if ($trimmed -imatch '^(yes|tak)\b') { return 'found' }
-    if ($trimmed -imatch '^(no|nie)\b') { return 'not_found' }
-    return 'unknown'
-}
-
-function Test-KbEvalKeyFacts {
-    <# Case-insensitive substring presence check, one result per key fact -- not a semantic/paraphrase match. #>
-    param([string]$ResponseText, [string[]]$KeyFacts)
-    $results = @()
-    foreach ($fact in @($KeyFacts)) {
-        $found = [bool]($ResponseText -and $fact -and $ResponseText.ToLowerInvariant().Contains($fact.ToLowerInvariant()))
-        $results += [PSCustomObject]@{ Fact = $fact; Found = $found }
-    }
-    return $results
-}
-
-function Test-KbEvalSourceDocumentMentioned {
-    <#
-        Case-insensitive substring search for ExpectedSourceDocument
-        across the response text and any attachment payloads (citation
-        cards, if the agent's Direct Line activities carry them --
-        UNVERIFIED shape). Returns $null (not applicable) when
-        ExpectedSourceDocument isn't set. Used two ways depending on
-        the case: confirming the RIGHT document was cited (a found
-        case), or confirming an archive-only document's name did NOT
-        leak into a not_found answer (an adversarial probe) -- the
-        caller/report reader decides which interpretation applies per
-        case, this function just reports presence/absence.
-    #>
-    param([string]$ResponseText, [array]$Activities, [string]$ExpectedSourceDocument)
-    if (-not $ExpectedSourceDocument) { return $null }
-    $haystack = [string]$ResponseText
-    foreach ($a in $Activities) {
-        foreach ($att in @($a.attachments)) {
-            $haystack += ' ' + ($att | ConvertTo-Json -Depth 6 -Compress)
-        }
-    }
-    return [bool]($haystack.ToLowerInvariant().Contains($ExpectedSourceDocument.ToLowerInvariant()))
-}
-
 function Invoke-KbEvalCase {
-    <# Runs one case end to end: menu drain, question, reply collection, the three mechanical checks. #>
+    <# Runs one case end to end via Invoke-KbEvalConversationTurn (lib/KbEvaluation.psm1), then applies the three mechanical checks. #>
     param(
         [Parameter(Mandatory)]$Case,
         [Parameter(Mandatory)][string]$Secret,
@@ -261,27 +85,13 @@ function Invoke-KbEvalCase {
         [int]$QuietSeconds
     )
 
-    $locale = if ($Case.language -eq 'pl') { 'pl-PL' } else { 'en-US' }
-    $conv = Start-KbEvalConversation -Secret $Secret
-    $watermark = $null
+    $turn = Invoke-KbEvalConversationTurn -DirectLineSecret $Secret -Question $Case.question -Language $Case.language -MaxWaitSeconds $MaxWaitSeconds -QuietSeconds $QuietSeconds
 
-    for ($i = 0; $i -lt 3; $i++) {
-        $initial = Wait-KbEvalBotReply -ConversationId $conv.ConversationId -Token $conv.Token -Watermark $watermark -MaxWaitSeconds 10 -QuietSeconds 2
-        $watermark = $initial.Watermark
-        $choice = Resolve-KbEvalLanguageChoiceValue -Activities $initial.Activities -Language $Case.language
-        if (-not $choice) { break }
-        Send-KbEvalActivity -ConversationId $conv.ConversationId -Token $conv.Token -Text $choice -Locale $locale
-    }
-
-    Send-KbEvalActivity -ConversationId $conv.ConversationId -Token $conv.Token -Text $Case.question -Locale $locale
-    $reply = Wait-KbEvalBotReply -ConversationId $conv.ConversationId -Token $conv.Token -Watermark $watermark -MaxWaitSeconds $MaxWaitSeconds -QuietSeconds $QuietSeconds
-
-    $responseText = (@($reply.Activities | ForEach-Object { $_.text } | Where-Object { $_ })) -join "`n`n"
-    $detectedVerdict = Get-KbEvalDetectedVerdict -ResponseText $responseText
+    $detectedVerdict = Get-KbEvalDetectedVerdict -ResponseText $turn.ResponseText
     $verdictMatch = ($detectedVerdict -eq $Case.expected_verdict)
-    $keyFactResults = Test-KbEvalKeyFacts -ResponseText $responseText -KeyFacts $Case.key_facts
+    $keyFactResults = Test-KbEvalKeyFacts -ResponseText $turn.ResponseText -KeyFacts $Case.key_facts
     $keyFactsAllFound = -not [bool](@($keyFactResults | Where-Object { -not $_.Found })).Count
-    $sourceDocMentioned = Test-KbEvalSourceDocumentMentioned -ResponseText $responseText -Activities $reply.Activities -ExpectedSourceDocument $Case.expected_source_document
+    $sourceDocMentioned = Test-KbEvalSourceDocumentMentioned -ResponseText $turn.ResponseText -Activities $turn.Activities -ExpectedSourceDocument $Case.expected_source_document
 
     return [PSCustomObject]@{
         Id                      = $Case.id
@@ -295,16 +105,11 @@ function Invoke-KbEvalCase {
         SourceDocumentMentioned = $sourceDocMentioned
         KeyFactResults          = $keyFactResults
         KeyFactsAllFound        = $keyFactsAllFound
-        ResponseText            = $responseText
-        ConversationId          = $conv.ConversationId
+        ResponseText            = $turn.ResponseText
+        ConversationId          = $turn.ConversationId
         RanAt                   = (Get-Date).ToString('o')
         NeedsHumanReview        = -not ($verdictMatch -and $keyFactsAllFound -and ($sourceDocMentioned -ne $false))
     }
-}
-
-function Get-KbEvalCasePassed {
-    param($CaseResult)
-    return [bool]($CaseResult.VerdictMatch -and $CaseResult.KeyFactsAllFound -and ($CaseResult.SourceDocumentMentioned -ne $false) -and -not $CaseResult.Error)
 }
 
 # ---------------------------------------------------------------------

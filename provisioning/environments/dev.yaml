@@ -56,6 +56,14 @@ evaluation:
   # (Settings > Channels) — this repo doesn't provision that toggle.
   # Used by evaluation/scripts/run-eval.ps1 via Get-KbSecret.
   directline_secret_name: kb-directline-secret-dev
+  # Name of the Azure AD OAuth connection (if any) this Copilot Studio
+  # agent has configured for SSO token exchange over non-Teams
+  # channels. UNCONFIRMED whether this even exists for this agent —
+  # see evaluation/scripts/test-permission-boundaries.ps1's header
+  # comment for why this matters and what happens if it's unset (Layer
+  # 2 per-user checks degrade to best-effort; Layer 1 Graph Search is
+  # unaffected). Leave blank/omit until confirmed against a real agent.
+  sso_connection_name: ""
 
 # Sparse, generated. Key = deterministic group name from
 # ia-config.yaml + naming-conventions.md (provisioning/scripts/
