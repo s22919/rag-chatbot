@@ -19,5 +19,8 @@ power_platform:
 key_vault:
   uri: https://kb-secrets-test.vault.azure.net/
 
+evaluation:
+  directline_secret_name: kb-directline-secret-test # see dev.yaml for what this is
+
 entra_group_object_ids: {}
 resolved_sites: {}

@@ -26,5 +26,8 @@ power_platform:
 key_vault:
   uri: https://kb-secrets-prod.vault.azure.net/
 
+evaluation:
+  directline_secret_name: kb-directline-secret-prod # see dev.yaml for what this is
+
 entra_group_object_ids: {}
 resolved_sites: {}

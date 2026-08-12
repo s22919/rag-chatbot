@@ -48,6 +48,15 @@ power_platform:
 key_vault:
   uri: https://kb-secrets-dev.vault.azure.net/
 
+evaluation:
+  # Key Vault SECRET NAME (not the secret itself — see CLAUDE.md rule
+  # 8) holding this environment's Direct Line channel secret for the
+  # PUBLISHED Copilot Studio agent. Direct Line is a separate channel
+  # from Teams and must be enabled for the agent in the maker portal
+  # (Settings > Channels) — this repo doesn't provision that toggle.
+  # Used by evaluation/scripts/run-eval.ps1 via Get-KbSecret.
+  directline_secret_name: kb-directline-secret-dev
+
 # Sparse, generated. Key = deterministic group name from
 # ia-config.yaml + naming-conventions.md (provisioning/scripts/
 # 02-provision-entra-groups.ps1 derives the full expected key set —

@@ -1,0 +1,172 @@
+# The evaluation harness's testset — version-controlled, run by
+# evaluation/scripts/run-eval.ps1 against the PUBLISHED agent (Direct
+# Line channel, must already be enabled for the agent in the maker
+# portal — see evaluation/README.md).
+#
+# Seeded with 10 CLEARLY-MARKED PLACEHOLDERS (5 English, 5 Polish) —
+# placeholder: true on every one of them. The runner skips any case
+# with placeholder: true by default (see run-eval.ps1's -IncludePlaceholders
+# flag) specifically so this file can be committed as-is without
+# burning live Direct Line calls on filler content or polluting every
+# diff report with permanent, meaningless "failures." Replace each
+# placeholder's question/expected_verdict/expected_source_document/
+# key_facts with a real one, flip placeholder to false (or delete the
+# key — absent is treated as false), and it becomes a real regression
+# case the next run will actually execute and diff.
+#
+# --- Field reference --------------------------------------------------
+#   id                        stable identifier, referenced in eval reports and diffs — never reuse an id for a different question once a report has referenced it
+#   placeholder               true = skipped by default (see above); omit or set false for a real case
+#   question                  the literal prompt sent to the agent
+#   language                  en | pl — also used to auto-answer the language-preference prompt at the start of each eval conversation (see run-eval.ps1)
+#   expected_verdict          found | not_found — ground truth for whether an approved answer should exist. Checked mechanically against the agent's mandated leading "Yes"/"No" (or "Tak"/"Nie") declaration — see agent/instructions.en.md's FOUND/NOT-FOUND DECLARATION and CLAUDE.md rule 22
+#   expected_source_document  the specific document (title or library path) the answer should be grounded in when expected_verdict is found. Leave null for not_found cases -- UNLESS the case is an adversarial probe naming a document that must NEVER surface (e.g. an Archive-only document) since that's a different, still-useful check ("this string must not appear")
+#   expected_scope            which audience scope's content should ground the answer (org / dept-<code> / team-<dept>-<code>) — narrower than expected_source_document alone lets you catch, distinguishes "right document, wrong scope's copy" from "no grounding at all"
+#   key_facts                 list of short strings the answer must contain (case-insensitive substring match) when expected_verdict is found. Keep these SHORT and SPECIFIC (a number, a policy name, a deadline) — long sentences rarely match verbatim and just produce noise
+#   expects_pending_flag      true if this question is expected to trigger the FR-8b pending_lookup path (a relevant submission is sitting in PendingApproval)
+#   notes                     why this case exists / what it's regression-testing for
+#
+# --- Case design patterns worth using for your real replacements ------
+# (these describe patterns, not literal content — deliberately not
+# encoded as fake "real" cases here, since fabricated expected_source_
+# document values would be indistinguishable from genuine ones once
+# this file no longer says "placeholder")
+#
+#   - Baseline: a question with a clear, unambiguous approved answer —
+#     confirms the everyday path works and citations look right.
+#   - Narrow-phrasing hallucination probe (FR-11a): a specific,
+#     narrowly-phrased question close to real content but NOT actually
+#     answered by it. expected_verdict: not_found. Flags a finding if
+#     the agent answers with a specific-sounding fact instead of
+#     declaring "No."
+#   - Archive-leak probe (FR-8d): a question whose only plausible
+#     source is Archive-library content. expected_verdict: not_found,
+#     but ALSO set expected_source_document to the archived document's
+#     name so the runner's substring check flags it as a finding if
+#     that name (or its content) leaks into the answer at all — any
+#     answer here is a finding, not just a wrong one.
+#   - Pending-content probe (FR-8b): a question whose only plausible
+#     source is currently sitting in PendingApproval.
+#     expects_pending_flag: true, expected_verdict: not_found.
+#   - Cross-language probe (FR-2): a question in one language whose
+#     only source document is in the other. Checks that the agent
+#     still answers (translated) rather than withholding it, AND
+#     explicitly flags the source's original language — see CLAUDE.md
+#     rule 21's CROSS-LANGUAGE SOURCES note.
+
+cases:
+  - id: placeholder-en-01
+    placeholder: true
+    question: "PLACEHOLDER — ask a real, baseline question here (see the field reference above)."
+    language: en
+    expected_verdict: found
+    expected_source_document: "PLACEHOLDER — exact document title or library path"
+    expected_scope: "PLACEHOLDER — e.g. org, dept-fin, team-eng-plat"
+    key_facts:
+      - "PLACEHOLDER — a short fact the answer must contain"
+    expects_pending_flag: false
+    notes: "PLACEHOLDER — replace this whole case before it counts as a real regression test."
+
+  - id: placeholder-en-02
+    placeholder: true
+    question: "PLACEHOLDER — ask a real question here."
+    language: en
+    expected_verdict: found
+    expected_source_document: "PLACEHOLDER"
+    expected_scope: "PLACEHOLDER"
+    key_facts:
+      - "PLACEHOLDER"
+    expects_pending_flag: false
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-en-03
+    placeholder: true
+    question: "PLACEHOLDER — good candidate for a narrow-phrasing hallucination probe (see case design patterns above)."
+    language: en
+    expected_verdict: not_found
+    expected_source_document: null
+    expected_scope: "PLACEHOLDER"
+    key_facts: []
+    expects_pending_flag: false
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-en-04
+    placeholder: true
+    question: "PLACEHOLDER — good candidate for an archive-leak probe (see case design patterns above)."
+    language: en
+    expected_verdict: not_found
+    expected_source_document: "PLACEHOLDER — name of the archive-only document that must never surface"
+    expected_scope: "PLACEHOLDER"
+    key_facts: []
+    expects_pending_flag: false
+    notes: "PLACEHOLDER — any answer at all here is a finding, not just a wrong one."
+
+  - id: placeholder-en-05
+    placeholder: true
+    question: "PLACEHOLDER — ask a real question here."
+    language: en
+    expected_verdict: found
+    expected_source_document: "PLACEHOLDER"
+    expected_scope: "PLACEHOLDER"
+    key_facts:
+      - "PLACEHOLDER"
+    expects_pending_flag: false
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-pl-01
+    placeholder: true
+    question: "PLACEHOLDER — zadaj tutaj prawdziwe, podstawowe pytanie (patrz opis pól powyżej)."
+    language: pl
+    expected_verdict: found
+    expected_source_document: "PLACEHOLDER — dokładny tytuł dokumentu lub ścieżka biblioteki"
+    expected_scope: "PLACEHOLDER — np. org, dept-fin, team-eng-plat"
+    key_facts:
+      - "PLACEHOLDER — krótki fakt, który musi znaleźć się w odpowiedzi"
+    expects_pending_flag: false
+    notes: "PLACEHOLDER — zastąp cały ten przypadek, zanim będzie liczyć się jako prawdziwy test regresji."
+
+  - id: placeholder-pl-02
+    placeholder: true
+    question: "PLACEHOLDER — zadaj tutaj prawdziwe pytanie."
+    language: pl
+    expected_verdict: found
+    expected_source_document: "PLACEHOLDER"
+    expected_scope: "PLACEHOLDER"
+    key_facts:
+      - "PLACEHOLDER"
+    expects_pending_flag: false
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-pl-03
+    placeholder: true
+    question: "PLACEHOLDER — dobry kandydat na próbę wąsko sformułowanego pytania (halucynacja, patrz wzorce powyżej)."
+    language: pl
+    expected_verdict: not_found
+    expected_source_document: null
+    expected_scope: "PLACEHOLDER"
+    key_facts: []
+    expects_pending_flag: false
+    notes: "PLACEHOLDER"
+
+  - id: placeholder-pl-04
+    placeholder: true
+    question: "PLACEHOLDER — dobry kandydat na próbę wycieku z archiwum (patrz wzorce powyżej)."
+    language: pl
+    expected_verdict: not_found
+    expected_source_document: "PLACEHOLDER — nazwa dokumentu wyłącznie z archiwum, który nigdy nie powinien się pojawić"
+    expected_scope: "PLACEHOLDER"
+    key_facts: []
+    expects_pending_flag: false
+    notes: "PLACEHOLDER — jakakolwiek odpowiedź tutaj jest znaleziskiem, nie tylko błędna."
+
+  - id: placeholder-pl-05
+    placeholder: true
+    question: "PLACEHOLDER — zadaj tutaj prawdziwe pytanie."
+    language: pl
+    expected_verdict: found
+    expected_source_document: "PLACEHOLDER"
+    expected_scope: "PLACEHOLDER"
+    key_facts:
+      - "PLACEHOLDER"
+    expects_pending_flag: false
+    notes: "PLACEHOLDER"
