@@ -4,10 +4,17 @@ name: Provision environment
 # ONE named environment, in their existing numeric order (that
 # ordering already encodes the real dependency chain — see
 # docs/adr/0004-deployment-pipeline.md, "Provisioning runs before
-# solution import"). Called twice from promote.yml (test, then prod,
+# solution import"). Called three times from promote.yml (a dry-run
+# preflight against test, then a real run against test, then prod,
 # gated between them) and independently dispatchable for ad hoc Dev
 # provisioning, since Dev is a maker's playground that shouldn't be
 # swept into the automatic Test->Prod chain.
+#
+# dry_run: true passes -DryRun through to every script that declares
+# it (a real diff computed against live tenant state, not a static
+# check -- see each function's docstring in KbProvisioning.psm1).
+# Scripts that don't support it (the read-only verify scripts, and 05
+# which is still a no-op stub either way) run unchanged in both modes.
 #
 # AUTH: see docs/adr/0004-deployment-pipeline.md's "Authentication"
 # section before trusting this against a real tenant — the
@@ -23,6 +30,11 @@ on:
       environment:
         required: true
         type: string
+      dry_run:
+        description: "Pass -DryRun through to every script that supports it (02, 03, 04, 07, 09, 10, 11, 16, 17, 19, 20, 21 -- see KbProvisioning.psm1's per-function docstrings: this still needs live tenant reads to compute a real diff, it is not a pure offline check). Read-only scripts (06, 08, 12, 13, 14, 18) and the still-stubbed 05 run unchanged either way -- they never write."
+        required: false
+        type: boolean
+        default: false
     secrets:
       KB_TENANT_ID:
         required: true
@@ -41,6 +53,11 @@ on:
         required: true
         type: choice
         options: [dev, test, prod]
+      dry_run:
+        description: "Compute the diff without writing anything (scripts that don't support -DryRun run unchanged)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   id-token: write   # required for OIDC federated auth (azure/login)
@@ -83,13 +100,18 @@ jobs:
         run: provisioning/scripts/00-connect.ps1
 
       - name: Run provisioning scripts 01-21 (${{ inputs.environment }})
+        id: run_scripts
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env = '${{ inputs.environment }}'
+          $dryRun = '${{ inputs.dry_run }}' -eq 'true'
+          $suffix = if ($dryRun) { '-dryrun' } else { '' }
+          "suffix=$suffix" >> $env:GITHUB_OUTPUT
           $scriptsDir = 'provisioning/scripts'
-          $reportsDir = "provisioning/reports/$env"
+          $reportsDir = "provisioning/reports/$env$suffix"
           New-Item -ItemType Directory -Path $reportsDir -Force | Out-Null
+          Write-Host "=== Provisioning $env$(if ($dryRun) { ' -- DRY RUN: writes computed and reported, nothing actually written by scripts that support -DryRun' }) ===" -ForegroundColor Yellow
 
           # Existing numeric order IS the dependency order -- see
           # docs/adr/0004-deployment-pipeline.md. 00 already ran above
@@ -122,15 +144,20 @@ jobs:
 
           foreach ($name in $scripts) {
             $path = Join-Path $scriptsDir $name
-            Write-Host "`n=== Running $name -Environment $env ===" -ForegroundColor Cyan
+            $content = Get-Content $path -Raw
+            $supportsOutputJson = $content -match '\$OutputJson'
+            $supportsDryRun = $content -match '\[switch\]\$DryRun'
+            $thisDryRun = $dryRun -and $supportsDryRun
+            Write-Host "`n=== Running $name -Environment $env$(if ($thisDryRun) { ' -DryRun' }) ===" -ForegroundColor Cyan
+            if ($dryRun -and -not $supportsDryRun) {
+              Write-Host "    ($name does not take -DryRun -- it's read-only or already a no-op stub, running unchanged)" -ForegroundColor DarkGray
+            }
             $outputJson = Join-Path $reportsDir "$($name -replace '\.ps1$','').json"
-            $supportsOutputJson = (Get-Content $path -Raw) -match '\$OutputJson'
+            $scriptArgs = @('-Environment', $env)
+            if ($supportsOutputJson) { $scriptArgs += @('-OutputJson', $outputJson) }
+            if ($thisDryRun) { $scriptArgs += '-DryRun' }
             try {
-              if ($supportsOutputJson) {
-                & $path -Environment $env -OutputJson $outputJson
-              } else {
-                & $path -Environment $env
-              }
+              & $path @scriptArgs
               if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
                 throw "$name exited with code $LASTEXITCODE"
               }
@@ -144,6 +171,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: provisioning-reports-${{ inputs.environment }}
-          path: provisioning/reports/${{ inputs.environment }}/
+          name: provisioning-reports-${{ inputs.environment }}${{ steps.run_scripts.outputs.suffix }}
+          path: provisioning/reports/${{ inputs.environment }}${{ steps.run_scripts.outputs.suffix }}/
           if-no-files-found: ignore

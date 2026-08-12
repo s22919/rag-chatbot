@@ -22,7 +22,9 @@ Copy `config/.env.example` to `config/.env` for local dev (gitignored, never com
 
 ## CI/CD
 
-These scripts run automatically, in their existing numeric order, from [`.github/workflows/provision-environment.yml`](../.github/workflows/provision-environment.yml) — see [ADR 0004](../docs/adr/0004-deployment-pipeline.md) for the full pipeline design (dev→test→prod, both evaluation gates wired in as required steps before Prod) and [`.github/workflows/README.md`](../.github/workflows/README.md) for the GitHub Secrets/Environments it depends on, none of which this repo provisions itself.
+These scripts run automatically, in their existing numeric order, from [`.github/workflows/provision-environment.yml`](../.github/workflows/provision-environment.yml) — see [ADR 0004](../docs/adr/0004-deployment-pipeline.md) for the full pipeline design (dev→test→prod, a preflight of config validation + lint + a provisioning dry-run before any real write against Test, and the red-team suite wired in as a required, blocking step before Prod) and [`.github/workflows/README.md`](../.github/workflows/README.md) for the GitHub Secrets/Environments it depends on, none of which this repo provisions itself.
+
+That workflow takes a `dry_run` boolean input, forwarded as `-DryRun` to every script below that declares the switch (marked in the table). It's a real diff against live tenant state, not an offline check — `promote.yml`'s `provisioning-dry-run` job runs it against Test before `provision-test` does anything for real.
 
 ## Scripts (run in order)
 

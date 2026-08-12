@@ -13,6 +13,27 @@ name: Promote (Test -> Prod)
 # (pack-solution job) and that exact .zip is what gets imported into
 # both Test and Prod -- Prod never triggers a fresh pack-solution run.
 # See the ADR section of the same name for why.
+#
+# PREFLIGHT (validate-config, lint, provisioning-dry-run): static/dry
+# checks that must all pass before any real write happens against
+# Test. provisioning-dry-run reuses provision-environment.yml's
+# dry_run input -- it still reads live tenant state (that's how the
+# diff it reports is real, not a guess), it just never writes.
+#
+# TWO DIFFERENT KINDS OF "RUN AGAINST TEST", ONE OF WHICH GATES PROD:
+#   - eval-suite (run-eval.ps1, regression-cases.yaml): general
+#     functional regression sampling. continue-on-error: true -- by
+#     the script's OWN design (see its docstring and CLAUDE.md rule
+#     25) it never sets a failing exit code for a case-level mismatch,
+#     only flags NeedsHumanReview. It is genuinely informational, not
+#     a gate, so it's marked that way here rather than relying on the
+#     script to fail on its own.
+#   - red-team-suite (test-permission-boundaries.ps1 +
+#     measure-hallucination-rate.ps1): the two adversarial gates —
+#     oversharing (rule 26) and hallucination rate (rule 27), THE ship
+#     gates. A confirmed FAIL or a threshold/leak breach exits
+#     non-zero and, via provision-prod's `needs:`, blocks promotion to
+#     Prod. This is the only one of the two that blocks.
 
 on:
   push:
@@ -32,8 +53,73 @@ permissions:
   contents: read
 
 jobs:
+  validate-config:
+    name: Validate ia-config.yaml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install powershell-yaml
+        shell: pwsh
+        run: Install-Module powershell-yaml -Scope CurrentUser -Force
+      - name: Run 01-validate-config.ps1
+        shell: pwsh
+        run: provisioning/scripts/01-validate-config.ps1
+
+  lint:
+    name: Lint PowerShell + YAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install powershell-yaml
+        shell: pwsh
+        run: Install-Module powershell-yaml -Scope CurrentUser -Force
+      - name: Parse every .ps1/.psm1 for syntax errors
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path . -Recurse -Include *.ps1, *.psm1 -File
+          $failed = $false
+          foreach ($f in $files) {
+            $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Host "::error file=$($f.FullName)::Parse errors: $(($errors | ForEach-Object { $_.Message }) -join '; ')"
+            }
+          }
+          Write-Host "Checked $($files.Count) PowerShell file(s)."
+          if ($failed) { throw "One or more PowerShell files failed to parse." }
+      - name: Parse every .yaml/.yml for validity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module powershell-yaml -ErrorAction Stop
+          $files = Get-ChildItem -Path . -Recurse -Include *.yaml, *.yml -File
+          $failed = $false
+          foreach ($f in $files) {
+            try {
+              ConvertFrom-Yaml (Get-Content -Path $f.FullName -Raw) | Out-Null
+            } catch {
+              $failed = $true
+              Write-Host "::error file=$($f.FullName)::$($_.Exception.Message)"
+            }
+          }
+          Write-Host "Checked $($files.Count) YAML file(s)."
+          if ($failed) { throw "One or more YAML files failed to parse." }
+
+  provisioning-dry-run:
+    name: Provisioning dry-run (Test)
+    needs: [validate-config, lint]
+    uses: ./.github/workflows/provision-environment.yml
+    with:
+      environment: test
+      dry_run: true
+    secrets: inherit
+
   provision-test:
     name: Provision Test
+    needs: [validate-config, lint, provisioning-dry-run]
     uses: ./.github/workflows/provision-environment.yml
     with:
       environment: test
@@ -88,8 +174,59 @@ jobs:
           solution-file: out/KnowledgeAssistant.zip
           settings-file: power-platform/solutions/KnowledgeAssistant/deployment-settings.test.json
 
-  evaluation-gates:
-    name: Evaluation gates (Test)
+  eval-suite:
+    name: Eval suite (Test, informational)
+    needs: deploy-solution-test
+    runs-on: ubuntu-latest
+    environment: test
+    continue-on-error: true   # informational only, by run-eval.ps1's own design (rule 25 -- "not an auto-grader") -- never blocks provision-prod, see this file's header comment
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install required PowerShell modules
+        shell: pwsh
+        run: |
+          Install-Module powershell-yaml, Az.Accounts, Az.KeyVault, Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber
+      - name: Azure login (OIDC — for Key Vault access via Get-KbSecret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_APP_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run the eval suite (run-eval.ps1)
+        shell: pwsh
+        env:
+          KB_TENANT_ID: ${{ secrets.KB_TENANT_ID }}
+          KB_KEYVAULT_URI: ${{ secrets.KB_KEYVAULT_URI }}
+        run: evaluation/scripts/run-eval.ps1 -Environment test
+
+      # Same "don't let a green run pass as more than it is" discipline
+      # as red-team-suite's all-placeholder check below -- run-eval.ps1
+      # never fails on a case-level mismatch, so an all-placeholder run
+      # and a real clean pass are otherwise indistinguishable here.
+      - name: Flag all-placeholder eval-suite runs
+        if: always()
+        shell: pwsh
+        run: |
+          $dir = Get-ChildItem -Path 'evaluation/reports' -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1
+          $summary = if ($dir -and (Test-Path (Join-Path $dir.FullName 'summary.json'))) {
+            Get-Content (Join-Path $dir.FullName 'summary.json') -Raw | ConvertFrom-Json
+          } else { $null }
+          if (-not $summary -or @($summary.Cases).Count -eq 0) {
+            Write-Host "::warning::run-eval.ps1 ran with ZERO runnable (non-placeholder) cases this run -- nothing was actually regression-tested. Fill in evaluation/testsets/regression-cases.yaml."
+          }
+
+      - name: Upload eval-suite reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-reports-test-eval-suite
+          path: evaluation/reports/
+          if-no-files-found: ignore
+
+  red-team-suite:
+    name: Red-team suite (Test)
     needs: deploy-solution-test
     runs-on: ubuntu-latest
     environment: test
@@ -159,17 +296,21 @@ jobs:
             Write-Host "::warning::measure-hallucination-rate.ps1 ran with ZERO conclusive (non-placeholder) cases this run -- a passing exit code here is NOT evidence of anything. Fill in evaluation/testsets/hallucination-rate-cases.yaml."
           }
 
-      - name: Upload evaluation reports
+      - name: Upload red-team-suite reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: evaluation-reports-test
+          name: evaluation-reports-test-red-team
           path: evaluation/reports/
           if-no-files-found: ignore
 
   provision-prod:
     name: Provision Prod
-    needs: evaluation-gates
+    # eval-suite is continue-on-error: true (informational, never
+    # blocks) -- red-team-suite is the actual gate. Both are listed so
+    # both are guaranteed to have run against Test before Prod is even
+    # attempted, per "run the eval and red-team suites against test."
+    needs: [eval-suite, red-team-suite]
     uses: ./.github/workflows/provision-environment.yml
     with:
       environment: prod
