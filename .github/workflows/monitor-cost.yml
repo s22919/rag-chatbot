@@ -1,0 +1,91 @@
+name: Monitor cost per conversation
+
+# Scheduled operational monitoring (CLAUDE.md rule 29) — NOT one of
+# promote.yml's deploy gates. This is ongoing production observability,
+# the same "meant to be scheduled, not run ad hoc" category as
+# 15-detect-drift.ps1 / test-revocation-propagation.ps1. Alerts (a
+# GitHub Actions ::error:: annotation, a non-zero exit that fails this
+# workflow run, and an optional webhook — see
+# monitoring/scripts/lib/KbMonitoring.psm1's Send-KbCostAlert) when
+# cost-per-conversation has jumped beyond the configured threshold over
+# its own trailing baseline — deliberately not when total spend crosses
+# a fixed number, since total spend can look unremarkable while a
+# config change silently multiplies the cost of every single response.
+# See docs/requirements/cost-anomaly-monitoring-design-note.md for why
+# that distinction is the whole point of this workflow.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'   # daily, 06:00 UTC — adjust to your organization's actual monitoring cadence
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to monitor"
+        required: true
+        type: choice
+        options: [dev, test, prod]
+        default: prod
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  measure-cost-per-conversation:
+    name: Measure cost per conversation
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'prod' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install required PowerShell modules
+        shell: pwsh
+        run: |
+          Install-Module powershell-yaml, Az.Accounts, Az.KeyVault -Scope CurrentUser -Force -AllowClobber
+
+      - name: Azure login (OIDC — for Key Vault access via Get-KbSecret)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.KB_APP_CLIENT_ID }}
+          tenant-id: ${{ secrets.KB_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Rolling baseline persistence across scheduled runs. Cache keys
+      # are immutable once saved, so this run's key (suffixed with the
+      # unique run ID) will never already exist — restore-keys does a
+      # prefix match instead, pulling the most recently saved entry
+      # under this environment's key, and a fresh save happens
+      # automatically at job end (actions/cache's normal behavior).
+      #
+      # NOT guaranteed durable: GitHub can evict a cache entry (7 days
+      # unused, or repo-wide storage pressure). If that happens, the
+      # script below just starts from an empty baseline — see
+      # Get-KbCostAnomaly's MinBaselinePeriods gate in
+      # monitoring/scripts/lib/KbMonitoring.psm1: the result is a loud
+      # INSUFFICIENT_BASELINE warning on the next few runs while it
+      # rebuilds, never a silently wrong anomaly verdict.
+      - name: Restore rolling cost-history baseline
+        uses: actions/cache@v4
+        with:
+          path: monitoring/reports/cost-history.json
+          key: cost-history-${{ inputs.environment || 'prod' }}-${{ github.run_id }}
+          restore-keys: |
+            cost-history-${{ inputs.environment || 'prod' }}-
+
+      - name: Run measure-cost-per-conversation.ps1
+        env:
+          KB_TENANT_ID: ${{ secrets.KB_TENANT_ID }}
+          KB_KEYVAULT_URI: ${{ secrets.KB_KEYVAULT_URI }}
+        shell: pwsh
+        run: |
+          monitoring/scripts/measure-cost-per-conversation.ps1 -Environment '${{ inputs.environment || 'prod' }}'
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::measure-cost-per-conversation.ps1 reported a cost-per-conversation anomaly (exit $LASTEXITCODE). See CLAUDE.md rule 29." }
+          exit $LASTEXITCODE
+
+      - name: Upload cost report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cost-report-${{ inputs.environment || 'prod' }}-${{ github.run_id }}
+          path: monitoring/reports/
+          if-no-files-found: ignore

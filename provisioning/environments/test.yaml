@@ -23,5 +23,10 @@ evaluation:
   directline_secret_name: kb-directline-secret-test # see dev.yaml for what this is
   sso_connection_name: "" # see dev.yaml for what this is and why it's likely unset
 
+monitoring: # see dev.yaml for what each field is
+  app_insights_app_id: ""
+  app_insights_api_key_secret_name: kb-appinsights-apikey-test
+  alert_webhook_secret_name: ""
+
 entra_group_object_ids: {}
 resolved_sites: {}

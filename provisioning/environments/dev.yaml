@@ -65,6 +65,29 @@ evaluation:
   # unaffected). Leave blank/omit until confirmed against a real agent.
   sso_connection_name: ""
 
+monitoring:
+  # The Application Insights *Application ID* (a GUID, found in that
+  # resource's API Access blade — NOT the resource name) this
+  # environment's published agent sends telemetry to, if Analytics >
+  # Application Insights has been enabled for it in the maker portal
+  # (this repo doesn't provision that toggle). Not a secret — an
+  # identifier, same category as entra_tenant_id. Used by
+  # monitoring/scripts/measure-cost-per-conversation.ps1. Leave blank
+  # until Application Insights is actually enabled for this agent.
+  app_insights_app_id: ""
+  # Key Vault SECRET NAME (never the key itself — CLAUDE.md rule 8)
+  # holding an API key created in that same Application Insights
+  # resource's API Access blade.
+  app_insights_api_key_secret_name: kb-appinsights-apikey-dev
+  # Key Vault SECRET NAME holding a webhook URL (Teams/Slack/whatever
+  # your organization actually uses) that measure-cost-per-
+  # conversation.ps1 posts an alert to on a confirmed cost-per-
+  # conversation anomaly. Optional — a blank value just means the
+  # GitHub Actions ::error:: annotation and non-zero exit code are the
+  # only alert signal. See docs/requirements/cost-anomaly-monitoring-
+  # design-note.md.
+  alert_webhook_secret_name: ""
+
 # Sparse, generated. Key = deterministic group name from
 # ia-config.yaml + naming-conventions.md (provisioning/scripts/
 # 02-provision-entra-groups.ps1 derives the full expected key set —
